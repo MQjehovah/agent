@@ -154,6 +154,16 @@ class MarketExecuteTool(BuiltinTool):
         if inner is None:
             inner = payload
         ok = 200 <= resp.status_code < 300
-        out = {"success": ok, "ok": ok, "status_code": resp.status_code,
-               "result": inner}
+        out: dict = {
+            "success": ok,
+            "ok": ok,
+            "status_code": resp.status_code,
+            "result": inner,
+        }
+        # kind=agent：把专家最终 output 提到顶层，避免嵌套大对象被通用压缩成字面量 "..."
+        if kind == "agent" and isinstance(inner, dict):
+            agent_out = inner.get("output")
+            if isinstance(agent_out, str) and agent_out:
+                out["output"] = agent_out
+                out["summary"] = agent_out if len(agent_out) <= 800 else agent_out[:800]
         return json.dumps(out, ensure_ascii=False)

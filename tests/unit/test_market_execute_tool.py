@@ -266,3 +266,73 @@ async def test_market_execute_tool_disabled_without_config(monkeypatch):
     assert payload["ok"] is False
     assert "未配置" in payload["error"]
     assert _FakeClient.captured == {}
+
+
+async def test_market_execute_agent_exposes_top_level_output(monkeypatch, hosted_token):
+    """kind=agent 成功时把专家 output 提到顶层，供压缩器/模型直接消费。"""
+    monkeypatch.setattr(me.httpx, "AsyncClient", _FakeClient)
+    _FakeClient.scripted = [
+        (
+            200,
+            {
+                "ok": True,
+                "action": "agent_task",
+                "message": "done",
+                "result": {
+                    "task_id": "t1",
+                    "agent": "数字中台",
+                    "version": "1.0.0",
+                    "mode": "llm",
+                    "output": "Titan 810 本周共 28 台",
+                    "tool_calls": 2,
+                    "steps": [{"kind": "call", "name": "x", "arguments": "y" * 2000}],
+                    "runtime": {"mcps": [{"name": "erp"}]},
+                },
+            },
+            {},
+        )
+    ]
+    tool = MarketExecuteTool()
+    out = await _run_with(
+        "web:7",
+        lambda: tool.execute(capability="数字中台", kind="agent", task="查销量"),
+    )
+    payload = json.loads(out)
+    assert payload["ok"] is True
+    assert payload["output"] == "Titan 810 本周共 28 台"
+    assert payload["summary"] == "Titan 810 本周共 28 台"
+    assert payload["result"]["agent"] == "数字中台"
+
+
+def test_compress_market_execute_keeps_output_not_ellipsis():
+    """超预算嵌套 result 压缩后仍含业务 output，且无裸 result: \"...\"。"""
+    from tool_result_compressor import compress_tool_result
+
+    huge_steps = [{"kind": "call", "name": f"t{i}", "arguments": "z" * 500} for i in range(40)]
+    raw = json.dumps(
+        {
+            "success": True,
+            "ok": True,
+            "status_code": 200,
+            "output": "Titan 810 本周共 28 台",
+            "summary": "Titan 810 本周共 28 台",
+            "result": {
+                "task_id": "t1",
+                "agent": "数字中台",
+                "version": "1.0.0",
+                "mode": "llm",
+                "output": "Titan 810 本周共 28 台",
+                "tool_calls": 3,
+                "steps": huge_steps,
+                "runtime": {"tools": [{"name": "erp"}] * 20, "blob": "b" * 3000},
+            },
+        },
+        ensure_ascii=False,
+    )
+    assert len(raw) > 4000
+    compressed = compress_tool_result("market_execute", raw, budget=1500)
+    assert "Titan 810 本周共 28 台" in compressed
+    assert '"result": "..."' not in compressed
+    assert '"result":"..."' not in compressed
+    parsed = json.loads(compressed)
+    assert parsed.get("output") == "Titan 810 本周共 28 台" or "28 台" in str(parsed.get("output", ""))
