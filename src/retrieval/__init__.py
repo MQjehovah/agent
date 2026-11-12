@@ -75,7 +75,8 @@ class RetrievalTool(BuiltinTool):
         if hint:
             return json.dumps({"success": False, "error": hint}, ensure_ascii=False)
 
-        payload = {"query": query, "top_k": top_k}
+        # mode=fast：跳 rewrite/实体/图扩展，降低知识检索延迟
+        payload = {"query": query, "top_k": top_k, "mode": "fast"}
 
         logger.info(f"[知识库检索] query={query[:80]}, top_k={top_k}")
 
