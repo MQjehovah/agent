@@ -36,7 +36,7 @@
 | `whoami` | — | 当前用户身份画像（姓名/工号/部门/角色/钉钉 userId/渠道/uid） | `tools/whoami.py` |
 | `tool_search` | `query`, `limit` | 在远程工具中检索并激活 | `tools/tool_search.py` |
 | `market_search` | `query`, `kind`(agent/skill/mcp/tool/all), `limit` | 能力市场发现（按用户 token） | `tools/market_search.py` |
-| `market_execute` | `capability`, `kind`(tool/mcp/skill/agent), `tool`, `params`, `task` | 执行市场能力（按用户 token）；`kind="agent"` 即委派专家 | `tools/market_execute.py` |
+| `market_execute` | `capability`, `kind`(tool/mcp/skill/agent), `tool`, `params`, `task` | 执行市场能力（按用户 token）；`kind="agent"` 即委派专家，默认 `?stream=true` 消费市场 SSE，进度映射为子代理 hook 透传聊天（失败回退同步 JSON） | `tools/market_execute.py` |
 
 > `market_*`（`market_search`/`market_execute`）仅在市场配置齐备（`MARKET_BASE_URL` + `MARKET_SERVICE_TOKEN`）时保留；否则启动时从工具表移除。
 
