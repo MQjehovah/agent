@@ -3478,6 +3478,23 @@ class WebServer:
             calls = _filter_tags_by_dept(actor, calls, "user_id")
             return {"calls": calls, "count": len(calls)}
 
+        @self._app.get("/api/admin/obo/calls")
+        async def admin_obo_calls(limit: int = Query(100), target: str = Query(""),
+                                  user_id: str = Query(""), request: Request = None):
+            """OBO 全链路审计(需 admin.monitor): Agent→RAG 等下游代调, limit ≤1000。
+
+            数据范围与 mcp/calls 同口径: department 范围按 user_id tag 过滤。
+            """
+            actor = await _require_perm(request, "admin.monitor")
+            from storage.storage import get_storage
+            storage = get_storage()
+            if storage is None:
+                return JSONResponse({"error": "storage unavailable"}, status_code=503)
+            calls = storage.query_obo_calls(
+                limit=limit, target=target or None, user_id=user_id or None)
+            calls = _filter_tags_by_dept(actor, calls, "user_id")
+            return {"calls": calls, "count": len(calls)}
+
         @self._app.get("/healthz")
         async def healthz():
             db_ok = False

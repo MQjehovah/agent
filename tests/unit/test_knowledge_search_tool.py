@@ -95,7 +95,7 @@ async def test_knowledge_search_sends_user_token(monkeypatch):
     cap = _FakeClient.captured
     assert cap["url"] == "http://rag.local/api/search"
     assert cap["headers"]["Authorization"] == "Bearer ut-7"
-    assert cap["json"] == {"query": "报销", "top_k": 3}
+    assert cap["json"] == {"query": "报销", "top_k": 3, "mode": "fast"}
 
 
 async def test_knowledge_search_no_token_returns_hint_without_request(monkeypatch):
