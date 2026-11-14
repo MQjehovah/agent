@@ -8,6 +8,7 @@
 """
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
@@ -144,3 +145,58 @@ def test_resolve_user_token_fail_closed_on_unparsable_uid(monkeypatch):
                         lambda uid, audience="": pytest.fail("uid 不可解析时不应调用 require_user_token"))
     for user_id in ("", "web:朱尚荣"):
         assert _in_run_ctx(user_id, user_token.resolve_user_token_or_hint) == ("", sso_tokens.USER_TOKEN_HINT)
+
+
+# ---- 自动续约: 提前刷新 / 瞬时错误保留托管 / invalid_grant 才清空 ----
+
+def _seed(store, uid=7, ttl=300, client_id="agent"):
+    store.save_sso_tokens(uid, "old-id-token", "rt-1", time.time() + ttl, client_id)
+
+
+def test_refresh_happens_early_and_saves_rotated_token(monkeypatch, _fakes):
+    """剩余 300s(<10 分钟余量)即刷新, 并回存轮换后的 refresh_token。"""
+    _seed(_fakes)
+    calls = []
+
+    def fake_refresh(refresh_token, *, client_id=None, client_secret=None):
+        calls.append(refresh_token)
+        return {"id_token": "new-id-token", "refresh_token": "rt-2"}
+
+    monkeypatch.setattr(sso_auth, "refresh_token_grant", fake_refresh)
+    monkeypatch.setattr(sso_auth, "token_exp", lambda token: time.time() + 3600)
+    monkeypatch.setattr(sso_auth, "exchange_token", lambda *a, **k: "downstream-token")
+
+    assert sso_tokens.get_downstream_token(7, "gateway") == "downstream-token"
+    assert calls == ["rt-1"]
+    row = _fakes.get_sso_tokens(7)
+    assert row["id_token"] == "new-id-token"
+    assert row["refresh_token"] == "rt-2"
+
+
+def test_transient_refresh_error_keeps_hosted_token_and_retries(monkeypatch, _fakes):
+    """5xx/网络错误只重试, 不清空托管, 避免一次抖动就要求用户重新登录。"""
+    _seed(_fakes)
+    calls = []
+
+    def flaky(*args, **kwargs):
+        calls.append(1)
+        raise sso_auth.SsoAuthError("HTTP 503", status=503)
+
+    monkeypatch.setattr(sso_auth, "refresh_token_grant", flaky)
+    monkeypatch.setattr(sso_tokens.time, "sleep", lambda _s: None)
+
+    assert sso_tokens.get_downstream_token(7, "gateway") == ""
+    assert len(calls) == 2
+    assert _fakes.get_sso_tokens(7) is not None
+
+
+def test_invalid_grant_clears_hosted_token(monkeypatch, _fakes):
+    """refresh_token 真失效(invalid_grant)才清空托管, 由渠道提示重新登录。"""
+    _seed(_fakes)
+
+    def invalid(*args, **kwargs):
+        raise sso_auth.SsoAuthError("HTTP 400 invalid_grant", status=400, error="invalid_grant")
+
+    monkeypatch.setattr(sso_auth, "refresh_token_grant", invalid)
+    assert sso_tokens.get_downstream_token(7, "gateway") == ""
+    assert _fakes.get_sso_tokens(7) is None

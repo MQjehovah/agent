@@ -2,8 +2,9 @@
 
 登录回调/桌面复投把用户 id_token(约 10 分钟)/refresh_token 存入本地存储, 本模块负责:
 
-- 自家客户端(web 回调, client_id == ``sso_auth.sso_client_id()``)行: id_token 临近过期时
-  用 refresh_token 刷新(轮换后回存), 刷新失败清空托管;
+- 自家客户端(web 回调, client_id == ``sso_auth.sso_client_id()``)行: id_token 剩余
+  10 分钟时用 refresh_token 提前刷新(轮换后回存); 5xx/网络抖动保留托管稍后重试,
+  仅 ``invalid_grant``(refresh_token 失效)才清空并要求重新登录;
 - 桌面(dashboard-gateway)来源的行: 单一写者——由桌面客户端独占刷新并复投, agent 只读其
   id_token(留 60s 余量), 已过期返回空串(不发起刷新、不删除托管行), 由调用方 fail-closed
   引导登录;
@@ -25,7 +26,7 @@ from web import sso_auth
 
 logger = logging.getLogger("agent.web.sso_tokens")
 
-_REFRESH_MARGIN_SECONDS = 120.0  # id_token 剩余寿命低于该值即刷新
+_REFRESH_MARGIN_SECONDS = 600.0  # id_token 剩余寿命低于该值即提前刷新(避免临界失败)
 _DESKTOP_READ_MARGIN_SECONDS = 60.0  # 桌面行只读 id_token 的余量(单一写者, 过期即 fail-closed)
 _EXCHANGE_MARGIN_SECONDS = 60.0  # 下游 token 剩余寿命低于该值视为过期
 
@@ -120,14 +121,28 @@ def _fresh_id_token(storage, uid: int) -> tuple[str, str, str | None]:
         return id_token, client_id, client_secret
     if not refresh_token:
         return "", client_id, client_secret
-    try:
-        refreshed = sso_auth.refresh_token_grant(
-            refresh_token, client_id=client_id, client_secret=client_secret
-        )
-    except sso_auth.SsoAuthError as e:
-        logger.info(f"用户 {uid} SSO refresh 失败, 清空托管: {e}")
-        storage.delete_sso_tokens(uid)
-        return "", "", None
+    for attempt in range(2):
+        try:
+            refreshed = sso_auth.refresh_token_grant(
+                refresh_token, client_id=client_id, client_secret=client_secret
+            )
+            break
+        except sso_auth.SsoAuthError as e:
+            if getattr(e, "error", "") == "invalid_grant":
+                # refresh_token 真失效(过期/被轮换/撤销): 只能重新登录
+                logger.info(f"用户 {uid} SSO refresh 失效(invalid_grant), 清空托管: {e}")
+                storage.delete_sso_tokens(uid)
+                return "", "", None
+            status = int(getattr(e, "status", 0) or 0)
+            transient = status == 0 or status == 429 or status >= 500
+            if transient and attempt == 0:
+                time.sleep(0.5)
+                continue
+            # 网络/5xx/配置类错误: 保留托管, 下轮再试, 不要求用户重新登录
+            logger.warning(f"用户 {uid} SSO refresh 暂时失败, 保留托管: {e}")
+            return "", client_id, client_secret
+    else:
+        return "", client_id, client_secret
     new_id = str(refreshed.get("id_token") or "")
     if not new_id:
         return "", client_id, client_secret

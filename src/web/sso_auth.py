@@ -10,6 +10,7 @@
 """
 
 import base64
+import contextlib
 import json
 import os
 import secrets
@@ -17,6 +18,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
+from urllib.error import HTTPError
 from urllib.parse import urlparse
 from urllib.request import url2pathname
 
@@ -30,7 +32,16 @@ STATE_TTL_SECONDS = 300  # SSO state 有效期
 
 
 class SsoAuthError(Exception):
-    """SSO token 校验失败(未配置、JWKS 拉取失败或签名/声明无效)。"""
+    """SSO token 校验失败(未配置、JWKS 拉取失败或签名/声明无效)。
+
+    status/error 仅在 token 端点返回 HTTP 错误时填充, 供调用方区分
+    ``invalid_grant``(需要重新登录)与 5xx/网络抖动(保留托管稍后重试)。
+    """
+
+    def __init__(self, message: str, *, status: int = 0, error: str = ""):
+        super().__init__(message)
+        self.status = status
+        self.error = error
 
 
 # ---- 配置读取: env 优先, config.json 'sso' 段兜底 ----
@@ -251,6 +262,16 @@ def _post_token_form(form: dict, *, client_id: str | None = None, client_secret:
     try:
         with urllib.request.urlopen(req, timeout=10) as resp:
             return json.loads(resp.read().decode("utf-8"))
+    except HTTPError as e:
+        raw = e.read().decode("utf-8", "replace")
+        err_code = ""
+        with contextlib.suppress(ValueError, AttributeError):
+            err_code = str(json.loads(raw).get("error") or "")
+        raise SsoAuthError(
+            f"SSO token 请求失败: HTTP {e.code} {raw[:200]}",
+            status=int(e.code),
+            error=err_code,
+        ) from e
     except (OSError, ValueError) as e:
         raise SsoAuthError(f"SSO token 请求失败: {e}") from e
 

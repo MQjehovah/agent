@@ -41,7 +41,7 @@ def _exp(seconds: float) -> float:
 def test_fresh_id_token_exchanges_and_caches(fakes, monkeypatch):
     store = fakes
     store.rows[7] = {"user_id": 7, "id_token": "id-1", "refresh_token": "rt-1",
-                     "id_expires_at": _exp(600)}
+                     "id_expires_at": _exp(900)}
     calls: list[str] = []
     monkeypatch.setattr(sso_auth, "refresh_token_grant",
                         lambda rt, **kw: pytest.fail("未过期不应刷新"))
@@ -75,7 +75,7 @@ def test_refresh_failure_clears_tokens(fakes, monkeypatch):
                      "id_expires_at": _exp(0)}
 
     def _boom(rt, **kw):
-        raise sso_auth.SsoAuthError("invalid_grant")
+        raise sso_auth.SsoAuthError("invalid_grant", status=400, error="invalid_grant")
 
     monkeypatch.setattr(sso_auth, "refresh_token_grant", _boom)
     assert sso_tokens.get_downstream_token(7) == ""
@@ -90,7 +90,7 @@ def test_missing_or_zero_uid_returns_empty(fakes):
 def test_force_skips_cache(fakes, monkeypatch):
     store = fakes
     store.rows[7] = {"user_id": 7, "id_token": "id-1", "refresh_token": "rt",
-                     "id_expires_at": _exp(600)}
+                     "id_expires_at": _exp(900)}
     seq = iter(["down-a", "down-b"])
     monkeypatch.setattr(sso_auth, "exchange_token", lambda tok, aud, **kw: next(seq))
     monkeypatch.setattr(sso_auth, "token_exp", lambda tok: _exp(3600))
@@ -114,7 +114,7 @@ def test_desktop_row_reads_id_token_and_exchanges_without_refresh(fakes, monkeyp
     monkeypatch.setattr(sso_auth, "sso_client_id", lambda: "agent")
     monkeypatch.setattr(sso_auth, "sso_client_secret", lambda: "s3cr3t")
     store.rows[7] = {"user_id": 7, "id_token": "id-1", "refresh_token": "rt-1",
-                     "id_expires_at": _exp(600),
+                     "id_expires_at": _exp(900),
                      "client_id": "dashboard-gateway"}
     monkeypatch.setattr(sso_auth, "refresh_token_grant",
                         lambda rt, **kw: pytest.fail("桌面行(单一写者)不应由 agent 刷新"))
@@ -160,7 +160,7 @@ def test_default_agent_row_defers_to_agent_config(fakes, monkeypatch):
     monkeypatch.setattr(sso_auth, "sso_client_id", lambda: "agent")
     monkeypatch.setattr(sso_auth, "sso_client_secret", lambda: "s3cr3t")
     store.rows[7] = {"user_id": 7, "id_token": "id-1", "refresh_token": "rt",
-                     "id_expires_at": _exp(600)}  # 无 client_id(老行)
+                     "id_expires_at": _exp(900)}  # 无 client_id(老行)
     monkeypatch.setattr(sso_auth, "token_exp", lambda tok: _exp(3600))
     calls: list[dict] = []
     monkeypatch.setattr(sso_auth, "exchange_token",
@@ -203,7 +203,7 @@ def test_client_creds_follow_config_for_legacy_agent_rows(fakes, monkeypatch):
                         lambda tok, aud, **kw: calls.append(kw) or "down")
     for uid, cid in ((7, "xyz"), (8, "agent"), (9, "dashboard-gateway")):
         store.rows[uid] = {"user_id": uid, "id_token": f"id-{uid}", "refresh_token": "rt",
-                           "id_expires_at": _exp(600), "client_id": cid}
+                           "id_expires_at": _exp(900), "client_id": cid}
         assert sso_tokens.get_downstream_token(uid) == "down"
     assert calls == [
         {"client_id": "xyz", "client_secret": None},  # 配置行: 交配置(secret 用配置值)

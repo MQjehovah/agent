@@ -33,6 +33,13 @@ NOT_PROVISIONED_REPLY = "您尚未开通 AI 数字员工，请在员工工作台
 # 群共享会话命中敏感工具时，群内只发这条固定占位(最终文本私聊送达提问者)。
 GROUP_SENSITIVE_PRIVATE_NOTICE = "查询结果含敏感数据，已私聊发送给你，请查收。"
 
+# 用户 SSO 授权失效时在钉钉内提示重新登录(单聊)；同用户 30 分钟内只提示一次。
+REAUTH_PROMPT_COOLDOWN_SECONDS = 1800
+REAUTH_LOGIN_URL = os.environ.get(
+    "DINGTALK_REAUTH_URL",
+    "https://ai.xzrobot.com/agent/api/auth/sso/start",
+)
+
 
 def format_dingtalk_session_id(agent_uid: str | int, rand: str) -> str:
     """Build a single-chat dingtalk session id: ``dingtalk:{agent_uid}:{rand}``.
@@ -225,6 +232,8 @@ class DingTalkPlugin(BasePlugin):
         self._confirm_unavailable: set[str] = set()
         # 文本兜底确认: 触发人 staff_id → 待裁决 request_id(互动卡片不可用时使用)
         self._text_confirm_by_staff: dict[str, str] = {}
+        # 用户 SSO 授权失效提示节流: agent uid → 上次提示时间
+        self._reauth_prompt_at: dict[int, float] = {}
         self._card_template_id = (
             os.environ.get("DINGTALK_CONFIRM_CARD_TEMPLATE_ID", "").strip()
             or DEFAULT_CARD_TEMPLATE_ID
@@ -991,6 +1000,30 @@ class AgentChatbotHandler:
         self.logger.info(f"已拒绝未开通用户: {getattr(incoming_message, 'sender_staff_id', '')}")
         return dingtalk_stream.AckMessage.STATUS_OK, 'OK'
 
+    async def _maybe_notify_reauth(self, uid: int, incoming_message):
+        """单聊用户 SSO 授权失效时提示重新登录(同用户 30 分钟一次)。"""
+        now = time.time()
+        if now - self.plugin._reauth_prompt_at.get(uid, 0) < REAUTH_PROMPT_COOLDOWN_SECONDS:
+            return
+        try:
+            from web import sso_tokens
+            token = await asyncio.to_thread(sso_tokens.get_downstream_token, uid, "market")
+        except Exception as e:  # noqa: BLE001
+            self.logger.warning(f"检查用户 {uid} SSO token 失败: {e!r}")
+            return
+        if token:
+            self.plugin._reauth_prompt_at.pop(uid, None)
+            return
+        self.plugin._reauth_prompt_at[uid] = now
+        text = (
+            "### AI 平台授权已过期\n"
+            "市场、知识库等平台能力暂时不可用，其余功能不受影响。\n"
+            f"[点此重新登录]({REAUTH_LOGIN_URL})\n"
+            "登录后直接在钉钉继续提问即可。"
+        )
+        self.reply_text(text, incoming_message)
+        self.logger.info(f"已提示用户 {uid} 重新登录 AI 平台")
+
     async def process(self, callback):
         import dingtalk_stream
 
@@ -1073,6 +1106,11 @@ class AgentChatbotHandler:
                 self.logger.info(f"钉钉 /new 已开启新会话: group={is_group} by {sender_nick}")
                 self.reply_text("已开启新会话", incoming_message)
                 return dingtalk_stream.AckMessage.STATUS_OK, 'OK'
+
+            # 单聊: 用户 SSO 授权失效时先提示一次重新登录(平台能力 fail-closed,
+            # 聊天/本地工具不受影响); 群聊用服务身份, 不需要用户 token。
+            if not is_group and str(agent_uid).isdigit():
+                await self._maybe_notify_reauth(int(agent_uid), incoming_message)
 
             session = self.plugin.resolve_session(
                 conversation_id=conversation_id,
