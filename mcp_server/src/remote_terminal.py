@@ -487,8 +487,61 @@ class TerminalSession:
     reader_task: Optional[asyncio.Task] = None
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
+    # SESS_MGMT_V2: 会话生命周期与并发控制
+    created_at: float = field(default_factory=time.time)   # 建连时间
+    last_used: float = field(default_factory=time.time)    # 最近一次使用
+    username: str = ""
+    password: str = ""
+    busy: bool = False                                     # 有命令在跑(空闲回收避开)
+    cmd_lock: asyncio.Lock = field(default_factory=asyncio.Lock)  # 同会话命令串行
+
 
 sessions: dict[str, TerminalSession] = {}
+
+# SESS_MGMT_V2: 空闲多久自动断开(秒); 0 = 不自动断开. 可用环境变量覆盖.
+IDLE_CLOSE_SEC = float(os.environ.get("TERM_MCP_IDLE_SEC", "1800"))
+JANITOR_INTERVAL = float(os.environ.get("TERM_MCP_JANITOR_SEC", "60"))
+_janitor_task: Optional[asyncio.Task] = None
+
+
+def _touch(session: TerminalSession) -> None:
+    session.last_used = time.time()
+
+
+async def _janitor_loop() -> None:
+    """定期回收长时间未使用的会话, 释放 WebSocket 与后台 reader.
+
+    跳过 busy / 持锁的会话, 避免把正在执行的命令掐断。
+    """
+    while True:
+        try:
+            await asyncio.sleep(JANITOR_INTERVAL)
+        except asyncio.CancelledError:
+            return
+        if IDLE_CLOSE_SEC <= 0:
+            continue
+        now = time.time()
+        for sn, s in list(sessions.items()):
+            if s.busy or s.cmd_lock.locked():
+                continue
+            idle = now - s.last_used
+            if idle <= IDLE_CLOSE_SEC:
+                continue
+            logger.info(f"空闲回收终端会话 {sn} (idle {idle:.0f}s > {IDLE_CLOSE_SEC:.0f}s)")
+            try:
+                await _disconnect_ws(sn)
+            except Exception as e:
+                logger.warning(f"空闲回收失败 {sn}: {e}")
+            sessions.pop(sn, None)
+
+
+def _ensure_janitor() -> None:
+    global _janitor_task
+    if IDLE_CLOSE_SEC <= 0:
+        return
+    if _janitor_task is None or _janitor_task.done():
+        _janitor_task = asyncio.create_task(_janitor_loop())
+        logger.info(f"会话空闲回收已启动: {IDLE_CLOSE_SEC:.0f}s / 每 {JANITOR_INTERVAL:.0f}s 扫一次")
 
 
 # ============================================================================
@@ -512,6 +565,11 @@ async def _reader_loop(session: TerminalSession):
             else:
                 session.unack += len(message)
                 text = message.decode('utf-8', errors='replace')
+                # LIVE_BUFFER: 缓冲区在这里就追加, 不再依赖 _receive_output 被调用,
+                # 这样 wait_output:false + get_buffer 也能读到最新输出。
+                session.output_buffer.append(text)
+                if len(session.output_buffer) > 20000:
+                    del session.output_buffer[:5000]
                 await session.rx_queue.put(("output", text))
                 if session.unack > 4 * 1024:
                     ack_msg = {"type": "ack", "ack": session.unack}
@@ -610,7 +668,11 @@ async def _auto_login(session: TerminalSession, username: str, password: str, ti
 
 async def _connect_ws(sn: str, cols: int = 80, rows: int = 24, username: str = None, password: str = None) -> TerminalSession:
     if sn in sessions and sessions[sn].is_logged_in:
-        return sessions[sn]
+        s = sessions[sn]
+        s.username = username or s.username
+        s.password = password or s.password
+        _touch(s)
+        return s
 
     url = f"{WS_BASE_URL}/connect/{sn}"
     logger.info(f"连接终端: {url}")
@@ -622,7 +684,8 @@ async def _connect_ws(sn: str, cols: int = 80, rows: int = 24, username: str = N
             ping_timeout=10,
             close_timeout=5
         )
-        session = TerminalSession(sn=sn, ws=ws, is_connected=True, cols=cols, rows=rows)
+        session = TerminalSession(sn=sn, ws=ws, is_connected=True, cols=cols, rows=rows,
+                                  username=username or "", password=password or "")
         sessions[sn] = session
 
         # 启动后台 reader (登录前就绪, 后续所有 recv 都走队列)
@@ -675,6 +738,8 @@ async def _receive_output(sn: str, timeout: float = 2.0) -> list:
 
     session = sessions[sn]
     outputs = []
+    acc_text = []          # PROMPT_EARLY_BREAK: 累积输出, 用于识别提示符
+    prompt_re = re.compile(r'[@\$#%>]\s*$')
 
     while True:
         try:
@@ -697,6 +762,14 @@ async def _receive_output(sn: str, timeout: float = 2.0) -> list:
         elif kind == "output":
             outputs.append({"type": "output", "data": data})
             session.output_buffer.append(data)
+            # PROMPT_EARLY_BREAK: 输出末尾出现 shell 提示符 -> 命令已结束, 立即返回,
+            # 不再空等 timeout 秒静默期 (原来每条命令都要等满 timeout)。
+            acc_text.append(data)
+            if len(acc_text) > 2:
+                del acc_text[0]
+            tail = ANSIStripper.clean_for_display("".join(acc_text)).rstrip()
+            if tail and prompt_re.search(tail[-4:]):
+                break
 
     return outputs
 
@@ -723,8 +796,10 @@ async def connect_terminal(sn: str, cols: int = 80, rows: int = 24, username: st
     if not password:
         password = _default_password()
 
+    _ensure_janitor()
     try:
         session = await _connect_ws(sn, cols, rows, username, password)
+        _touch(session)
         return {
             "success": True,
             "sn": sn,
@@ -754,8 +829,7 @@ async def disconnect_terminal(sn: str):
     return {"success": True, "sn": sn, "message": "终端已断开"}
 
 
-@mcp.tool(annotations=_WRITE_ANNOTATIONS)
-async def send_command(sn: str, command: str, wait_output: bool = True, timeout: float = 2.0, parse_output: bool = True):
+async def _send_command_inner(sn: str, command: str, wait_output: bool = True, timeout: float = 2.0, parse_output: bool = True):
     """发送命令到终端并解析响应
 
     参数:
@@ -1174,6 +1248,63 @@ async def wait_for_prompt(sn: str, timeout: float = 5.0):
             logger.error(f"等待提示符异常: {e}")
 
     return {"success": False, "error": "等待提示符超时"}
+
+
+# ============================================================================
+# SESS_MGMT_V2: 对外工具（串行化 + 会话列表）
+# ============================================================================
+
+@mcp.tool(annotations=_WRITE_ANNOTATIONS)
+async def send_command(sn: str, command: str, wait_output: bool = True, timeout: float = 2.0, parse_output: bool = True):
+    """发送命令到终端并解析响应
+
+    参数:
+    - sn: 设备编码
+    - command: 要发送的命令（自动加换行）
+    - wait_output: 是否等待输出（False = 发完立即返回, 用 get_buffer 读结果）
+    - timeout: 等待输出的**上限**（秒）。输出尾部出现 shell 提示符会立即返回,
+               不再等满 timeout
+    - parse_output: 是否返回结构化输出
+
+    说明: 同一设备的命令**串行执行**(每会话一把锁), 不会互相插队;
+    若上一条命令还在跑, 本次调用会排在它后面。
+    """
+    s = sessions.get(sn)
+    if s is None or not s.is_logged_in:
+        return {"success": False, "error": "终端未连接，请先调用 connect_terminal"}
+    _touch(s)
+    s.busy = True
+    try:
+        async with s.cmd_lock:
+            return await _send_command_inner(sn, command, wait_output, timeout, parse_output)
+    except Exception as e:
+        logger.error(f"send_command 异常: {e}")
+        return {"success": False, "sn": sn, "error": f"send_command 异常: {e}"}
+    finally:
+        s.busy = False
+        _touch(s)
+
+
+@mcp.tool(annotations=_SAFE_WRITE_ANNOTATIONS)
+async def list_sessions():
+    """列出当前所有终端会话及其状态（用于排障/确认复用）"""
+    now = time.time()
+    out = []
+    for sn, s in sessions.items():
+        out.append({
+            "sn": sn,
+            "sid": s.sid,
+            "connected": s.is_connected,
+            "logged_in": s.is_logged_in,
+            "cols": s.cols,
+            "rows": s.rows,
+            "uptime_s": round(now - s.created_at, 1),
+            "idle_s": round(now - s.last_used, 1),
+            "busy": s.busy,
+            "buffer_lines": len(s.output_buffer),
+            "idle_close_s": IDLE_CLOSE_SEC,
+        })
+    return {"success": True, "count": len(out), "sessions": out}
 
 
 if __name__ == "__main__":
