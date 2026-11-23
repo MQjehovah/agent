@@ -65,6 +65,11 @@ def sso_issuer() -> str:
     return _cfg("SSO_ISSUER", "sso.issuer", "")
 
 
+def sso_authorize_base() -> str:
+    """浏览器授权页基地址: 默认 issuer; 公网入口分离部署时可指向公网别名。"""
+    return _cfg("SSO_AUTHORIZE_BASE", "sso.authorize_base", "") or sso_issuer()
+
+
 def sso_audience() -> str:
     return _cfg("SSO_AUDIENCE", "sso.audience", "agent")
 
@@ -223,9 +228,13 @@ def verify_sso_token(token: str, *, verify_audience: bool = True, verify_expiry:
 
 
 def build_authorize_url(state: str) -> str:
-    """构造 SSO OIDC 授权跳转 URL(code + PKCE S256 由 SSO 端处理)。"""
-    issuer = sso_issuer()
-    if not issuer:
+    """构造 SSO OIDC 授权跳转 URL(code + PKCE S256 由 SSO 端处理)。
+
+    浏览器跳转默认走 issuer; 配置 ``SSO_AUTHORIZE_BASE`` 时走公网别名,
+    用于内网 DNS 把 issuer 解析到私网、被 Chrome LNA/PNA 拦截的场景。
+    """
+    base = sso_authorize_base()
+    if not base:
         raise SsoAuthError("SSO not configured")
     params = {
         "response_type": "code",
@@ -234,7 +243,7 @@ def build_authorize_url(state: str) -> str:
         "state": state,
         "scope": "openid profile offline_access",
     }
-    return issuer.rstrip("/") + "/authorize?" + urllib.parse.urlencode(params)
+    return base.rstrip("/") + "/authorize?" + urllib.parse.urlencode(params)
 
 
 def _post_token_form(form: dict, *, client_id: str | None = None, client_secret: str | None = None) -> dict:

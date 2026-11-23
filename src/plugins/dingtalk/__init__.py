@@ -35,10 +35,21 @@ GROUP_SENSITIVE_PRIVATE_NOTICE = "查询结果含敏感数据，已私聊发送�
 
 # 用户 SSO 授权失效时在钉钉内提示重新登录(单聊)；同用户 30 分钟内只提示一次。
 REAUTH_PROMPT_COOLDOWN_SECONDS = 1800
-REAUTH_LOGIN_URL = os.environ.get(
-    "DINGTALK_REAUTH_URL",
-    "https://ai.xzrobot.com/agent/api/auth/sso/start",
-)
+
+
+def reauth_login_url() -> str:
+    """登录入口: 显式 DINGTALK_REAUTH_URL 优先, 否则由 SSO_REDIRECT_URI 推导公网同源地址。"""
+    explicit = os.environ.get("DINGTALK_REAUTH_URL", "").strip()
+    if explicit:
+        return explicit
+    redirect = os.environ.get("SSO_REDIRECT_URI", "").strip()
+    if redirect:
+        from urllib.parse import urlsplit, urlunsplit
+
+        parts = urlsplit(redirect)
+        if parts.scheme and parts.netloc:
+            return urlunsplit((parts.scheme, parts.netloc, "/agent/api/auth/sso/start", "", ""))
+    return "https://ai.xzrobot.com/agent/api/auth/sso/start"
 
 
 def format_dingtalk_session_id(agent_uid: str | int, rand: str) -> str:
@@ -1018,7 +1029,7 @@ class AgentChatbotHandler:
         text = (
             "### AI 平台授权已过期\n"
             "市场、知识库等平台能力暂时不可用，其余功能不受影响。\n"
-            f"[点此重新登录]({REAUTH_LOGIN_URL})\n"
+            f"[点此重新登录]({reauth_login_url()})\n"
             "登录后直接在钉钉继续提问即可。"
         )
         self.reply_text(text, incoming_message)

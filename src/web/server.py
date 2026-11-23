@@ -11,6 +11,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+import httpx
 import jwt
 import uvicorn
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -25,7 +26,7 @@ from fastapi.responses import (
 from fastapi.staticfiles import StaticFiles
 
 from utils.env_guard import is_production, require_secret
-from web import sso_auth
+from web import sso_auth, sso_proxy
 
 logger = logging.getLogger("agent.web")
 
@@ -3574,6 +3575,47 @@ class WebServer:
                 if os.path.isfile(path):
                     return FileResponse(path)
                 raise HTTPException(404, "not found")
+
+            # SSO 公网 facade: /sso/* -> 私网 SSO(浏览器停留在公网 ai.rosiwit.com,
+            # 避免 Chrome LNA 把 auth.xzrobot.com 判定为私网目标而拦截)
+            @self._app.api_route(
+                "/sso/{path:path}", methods=["GET", "POST"], include_in_schema=False)
+            async def sso_public_facade(path: str, request: Request):
+                if not sso_proxy.allowed_path(path):
+                    raise HTTPException(404, "Not Found")
+                upstream_base = os.environ.get(
+                    "SSO_PROXY_UPSTREAM", "http://192.168.31.45:8091")
+                url = sso_proxy.upstream_url(
+                    upstream_base, path, request.url.query or "")
+                headers = {
+                    name: request.headers[name]
+                    for name in ("cookie", "content-type", "accept", "user-agent", "origin", "referer")
+                    if name in request.headers
+                }
+                headers["host"] = "ai.rosiwit.com"
+                body = await request.body()
+                async with httpx.AsyncClient(follow_redirects=False, timeout=20) as client:
+                    upstream = await client.request(
+                        request.method, url, headers=headers, content=body)
+                response_headers: dict[str, str] = {}
+                for name in ("content-type", "cache-control", "www-authenticate"):
+                    value = upstream.headers.get(name)
+                    if value:
+                        response_headers[name] = value
+                location = upstream.headers.get("location")
+                if location:
+                    response_headers["location"] = sso_proxy.rewrite_location(location)
+                content = upstream.content
+                if "text/html" in (upstream.headers.get("content-type") or ""):
+                    content = sso_proxy.rewrite_html(
+                        content.decode("utf-8", "replace")).encode("utf-8")
+                response = Response(
+                    content=content, status_code=upstream.status_code,
+                    headers=response_headers, media_type=None)
+                for cookie in upstream.headers.get_list("set-cookie"):
+                    response.raw_headers.append(
+                        (b"set-cookie", cookie.encode("latin-1", "replace")))
+                return response
 
             # SPA 首页 + 前端路由回退(除 /api、/webhook、/static、/assets 外全部回 index)
             @self._app.get("/{full_path:path}", include_in_schema=False)

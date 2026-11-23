@@ -4,7 +4,7 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "..", "src"))
 
-from plugins.dingtalk import AgentChatbotHandler, DingTalkPlugin  # noqa: E402
+from plugins.dingtalk import AgentChatbotHandler, DingTalkPlugin, reauth_login_url  # noqa: E402
 from web import sso_tokens  # noqa: E402
 
 
@@ -33,3 +33,10 @@ def test_dingtalk_reauth_prompt_skipped_when_token_ok(monkeypatch):
     monkeypatch.setattr(sso_tokens, "get_downstream_token", lambda uid, audience="": "tok")
     asyncio.run(handler._maybe_notify_reauth(7, object()))
     assert sent == []
+
+
+def test_reauth_login_url_follows_sso_redirect_origin(monkeypatch):
+    monkeypatch.delenv("DINGTALK_REAUTH_URL", raising=False)
+    monkeypatch.setenv(
+        "SSO_REDIRECT_URI", "https://ai.rosiwit.com/agent/api/auth/sso/callback")
+    assert reauth_login_url() == "https://ai.rosiwit.com/agent/api/auth/sso/start"
