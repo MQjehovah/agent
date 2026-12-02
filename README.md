@@ -35,31 +35,19 @@ TODO:
 * [ ] 完成记忆向量化/或者优化目前文件存储记忆的搜索方式，记忆直接塞入prompt会导致分散注意力
 * [ ] 优化自学习模块，现在经验提取有限
 
-## 对接公司 IM
+## 对接外部系统（通用通道）
 
-IM 侧 @机器人 时推送 `POST /im/webhook`，服务立即返回 `202 {accepted, taskId}`，
-后台用 `MessageRouter` 跑一次 agent，再把最终回答回写到请求里的 `reply.endpoint`
-（`target.conversationId` / `senderBotId` 原样带回）。同一 `Idempotency-Key`
-10 分钟内只执行一次；agent 并发上限 3（多群同时 @ 排队），失败只记日志、不向 IM 发错误消息。
+任何外部系统（公司 IM、钉钉、Slack、业务系统）都走同一套通用接口，不带任何
+IM 专属字段：
 
-**请求头**
+- `POST /channels/webhook`：立即返回 `202 {accepted, taskId}`，后台跑 agent 后按
+  调用方给的 `reply` 回调。
+- `POST /channels/stream`：同步 SSE 流式返回 `start → delta → done`。
 
-| 头 | 说明 |
-|---|---|
-| `X-IM-Event: mention` | 必填，只接受 @机器人 事件 |
-| `X-IM-Timestamp` | 秒级时间戳，与当前相差 >300 秒返回 401 |
-| `X-IM-Signature` | `sha256=<HMAC-SHA256(timestamp + "." + body, IM_WEBHOOK_SECRET)>` |
-| `Idempotency-Key` | 建议 `<messageId>:<botId>`，缺省时服务端按同值兜底 |
+接 IM / 钉钉 / Slack 都走同一个接口，只是 `reply` 与 `reply.bodyTemplate` 不同。
+完整契约（信封、签名、白名单、示例 curl）见 **[docs/channel-api.md](docs/channel-api.md)**。
 
-**配置（环境变量，见 `.env.example`）**
-
-- `IM_INBOUND_KEY`：必填，IM 侧 App Key，回写时作为 `Authorization: Bearer`；缺失时端点返回 503。
-- `IM_WEBHOOK_SECRET`：可选签名密钥；未配置则不校验并打 WARNING（仅限内网部署）。
-- `IM_CHANNEL_ENABLED`：默认在 `IM_INBOUND_KEY` 存在时启用，显式 `false/0` 可关闭。
-
-**IM 侧需要配置**
-
-- `webhookUrl`：`https://ai.xzrobot.com/<agent 部署前缀>/im/webhook`（与主 Web 同端口，如无子路径即 `/im/webhook`）。
-- 事件：仅订阅 @机器人（mention）；发送前按上述 HMAC 规则计算签名，并带上时间戳与幂等键。
-- 回写地址：在请求体 `reply.endpoint` 中给出；Agent 侧用 `IM_INBOUND_KEY` 作为 Bearer 调用，无需额外配置。
+配置（环境变量，见 `.env.example`）：`CHANNEL_WEBHOOK_SECRET`（可选签名密钥）、
+`CHANNEL_CALLBACK_ALLOWED_HOSTS`（可选回调白名单，空=禁止回调）、
+`CHANNELS_ENABLED`（默认 true）。回写鉴权由调用方在 `reply.headers` 里自行提供。
 

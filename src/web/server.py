@@ -1217,10 +1217,10 @@ class WebServer:
 
         self._webhook_runtime = register_webhook_routes(self._app, lambda: self.agent)
 
-        # ===== 公司 IM 通道(IM @机器人 → agent → 回写 IM); 配置走环境变量 =====
-        from web.im_channel import register_im_routes
+        # ===== 通用外部通道(webhook 回调 / SSE 流式); 配置走环境变量 =====
+        from web.channel_api import register_channel_routes
 
-        self._im_runtime = register_im_routes(self._app, lambda: self.agent)
+        self._channel_runtime = register_channel_routes(self._app, lambda: self.agent)
 
         # ===== Auth 中间件：所有 /api/* 需有效 token（auth 端点、OPTIONS、或 DISABLE_AUTH 除外） =====
         # ===== Auth / BodyLimit 纯 ASGI 中间件(替代 BaseHTTPMiddleware,规避并发 cancel-scope 崩溃) =====
