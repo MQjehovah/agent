@@ -112,8 +112,9 @@ class ANSIStripper:
     # ANSI 转义序列正则
     ANSI_PATTERN = re.compile(
         r'\x1B(?:'
-        r'[\[(][0-9;]*[a-zA-Z]'  # CSI 序列: ESC[...字母
-        r'|][0-9;]*[a-zA-Z]'     # OSC 序列
+        r'[\[(][0-9;:<=>?]*[ -/]*[@-~]'  # CSI: 参数可含 ? < = > 等私有标记, 末字节 0x40-0x7E
+                                          # (原来只认 [0-9;]*[a-zA-Z], \x1b[?2004h 剥不掉)
+        r'|\][^\x07\x1B]*(?:\x07|\x1B\\)'  # OSC: 整条到 BEL 或 ST(ESC \\) 为止
         r'|[()][AB012]'          # 字符集选择
         r'|[78]'                 # 保存/恢复光标
         r'|[DM]'                 # 删除行/移动光标
@@ -142,6 +143,18 @@ class ANSIStripper:
         return text.strip()
 
 
+# 提示符判定: 清洗后的文本是否以提示符结尾。
+#   shell: $ # % >
+#   登录流程: login: / Password: / passwd: —— 不认这三个, _auto_login 的三段
+#   _receive_output(5.0) 会各等满 5 s (实测一次连接 11.8 s)。
+_PROMPT_TAIL_RE = re.compile(r'(?:[@\$#%>]|login:|password:|passwd:)\s*$', re.IGNORECASE)
+
+
+def ends_with_prompt(raw_text: str) -> bool:
+    tail = ANSIStripper.clean_for_display(raw_text).rstrip()
+    return bool(tail) and bool(_PROMPT_TAIL_RE.search(tail))
+
+
 class TerminalParser:
     """终端数据流解析器"""
 
@@ -155,6 +168,7 @@ class TerminalParser:
         r'^#\s*$',                               # #
         r'^>\s*$',                               # >
         r'^.*[@\$#]\s*$',                        # 通用模式
+        r'^.*(?:login|password|passwd):\s*$',    # 登录提示符 (2026-12-02)
     ]
 
     # 命令行编辑字符
@@ -474,7 +488,8 @@ class TerminalSession:
     sid: str = ""
     output_buffer: list = field(default_factory=list)
     is_connected: bool = False
-    is_logged_in: bool = False
+    is_logged_in: bool = False      # 设备级 terminal 会话已建立 (websocket login 握手)
+    login_ok: Optional[bool] = None  # OS 登录结果: True 成功 / False 失败 / None 未尝试(没配密码)
     cols: int = 80
     rows: int = 24
     unack: int = 0
@@ -697,7 +712,8 @@ async def _connect_ws(sn: str, cols: int = 80, rows: int = 24, username: str = N
             raise Exception("登录失败")
 
         if username and password:
-            await _auto_login(session, username, password)
+            result = await _auto_login(session, username, password)
+            session.login_ok = bool(result.get("success"))
 
         return session
     except Exception as e:
@@ -739,7 +755,6 @@ async def _receive_output(sn: str, timeout: float = 2.0) -> list:
     session = sessions[sn]
     outputs = []
     acc_text = []          # PROMPT_EARLY_BREAK: 累积输出, 用于识别提示符
-    prompt_re = re.compile(r'[@\$#%>]\s*$')
 
     while True:
         try:
@@ -762,13 +777,12 @@ async def _receive_output(sn: str, timeout: float = 2.0) -> list:
         elif kind == "output":
             outputs.append({"type": "output", "data": data})
             session.output_buffer.append(data)
-            # PROMPT_EARLY_BREAK: 输出末尾出现 shell 提示符 -> 命令已结束, 立即返回,
-            # 不再空等 timeout 秒静默期 (原来每条命令都要等满 timeout)。
+            # PROMPT_EARLY_BREAK: 输出末尾出现提示符 (shell 或 login:/Password:) -> 立即返回,
+            # 不再空等 timeout 秒静默期。
             acc_text.append(data)
             if len(acc_text) > 2:
                 del acc_text[0]
-            tail = ANSIStripper.clean_for_display("".join(acc_text)).rstrip()
-            if tail and prompt_re.search(tail[-4:]):
+            if ends_with_prompt("".join(acc_text)):
                 break
 
     return outputs
@@ -800,15 +814,17 @@ async def connect_terminal(sn: str, cols: int = 80, rows: int = 24, username: st
     try:
         session = await _connect_ws(sn, cols, rows, username, password)
         _touch(session)
-        return {
-            "success": True,
-            "sn": sn,
-            "sid": session.sid,
-            "cols": cols,
-            "rows": rows,
-            "username": username,
-            "message": "终端连接并登录成功"
-        }
+        base = {"sn": sn, "sid": session.sid, "cols": cols, "rows": rows, "username": username}
+        if getattr(session, "login_ok", None) is False:
+            # 2026-12-02: 不要再把"设备级会话建立"报成"登录成功" —— 命令会被打进登录框
+            return dict(base, success=False,
+                        error="自动登录失败（用户名或密码错误？）",
+                        message="终端已连接，但自动登录失败")
+        if getattr(session, "login_ok", None) is None:
+            return dict(base, success=False,
+                        error="未配置 TERM_PASSWORD",
+                        message="终端已连接，但未配置 TERM_PASSWORD：未自动登录，设备停在登录提示符")
+        return dict(base, success=True, message="终端连接并登录成功")
     except Exception as e:
         return {"success": False, "sn": sn, "error": str(e)}
 
