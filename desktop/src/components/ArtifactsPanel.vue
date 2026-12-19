@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Close, Delete, Document, Folder, FolderOpened, Refresh } from '@element-plus/icons-vue'
+import { Close, Delete, Document, Download, Folder, FolderOpened, Refresh } from '@element-plus/icons-vue'
 import { useChatStore } from '../stores/chat'
 import MarkdownBody from './MarkdownBody.vue'
 
 /**
  * 对话产物侧边栏(Canvas): 以树状结构列出本会话工作区/agent「我的工作区」里的文件并预览。
- * 在线产物在服务端, 可预览/删除; 离线产物在本机工作区, 可定位/用系统程序打开/删除。
+ * 在线产物在服务端, 可预览/下载/删除; 离线产物在本机工作区, 可定位/用系统程序打开/下载/删除。
  */
 const emit = defineEmits<{ (e: 'close'): void }>()
 
@@ -42,6 +42,7 @@ const error = ref('')
 const active = ref<ArtifactItem | null>(null)
 const content = ref<ArtifactContent | null>(null)
 const previewLoading = ref(false)
+const downloading = ref(false)
 
 const isLocal = computed(() => chat.sessionMode === 'local')
 const mode = computed<'local' | 'agent'>(() => (isLocal.value ? 'local' : 'agent'))
@@ -203,6 +204,24 @@ async function removeItem(item: ArtifactItem): Promise<void> {
   }
 }
 
+/** 下载产物: 系统保存对话框选择位置后保存(在线/离线) */
+async function downloadItem(item: ArtifactItem): Promise<void> {
+  if (downloading.value) return
+  downloading.value = true
+  try {
+    const res = await window.desktop.invoke<{ canceled: boolean; path?: string }>('artifact:download', {
+      mode: mode.value,
+      sessionId: chat.sessionId,
+      relPath: item.relPath
+    })
+    if (!res.canceled) ElMessage.success(res.path ? `已保存到 ${res.path}` : '已下载')
+  } catch (err) {
+    ElMessage.error((err as Error).message)
+  } finally {
+    downloading.value = false
+  }
+}
+
 /** 本地产物: 在文件管理器中定位 / 用系统程序打开 */
 async function reveal(item: ArtifactItem): Promise<void> {
   try {
@@ -288,6 +307,14 @@ onBeforeUnmount(stopResize)
                 <span v-if="!data.isDir" class="artifact-node-meta">{{ fmtSize(data.size) }}</span>
                 <el-icon
                   v-if="!data.isDir"
+                  class="artifact-dl"
+                  title="下载"
+                  @click.stop="downloadItem({ relPath: data.relPath, name: data.label, size: data.size, modified: data.modified })"
+                >
+                  <Download />
+                </el-icon>
+                <el-icon
+                  v-if="!data.isDir"
                   class="artifact-del"
                   title="删除"
                   @click.stop="removeItem({ relPath: data.relPath, name: data.label, size: data.size, modified: data.modified })"
@@ -309,6 +336,9 @@ onBeforeUnmount(stopResize)
                 <el-button size="small" :icon="FolderOpened" @click="reveal(active)">定位</el-button>
                 <el-button size="small" @click="openInSystem(active)">用系统程序打开</el-button>
               </template>
+              <el-button size="small" type="primary" plain :icon="Download" :loading="downloading" @click="downloadItem(active)">
+                下载
+              </el-button>
               <el-button size="small" type="danger" plain :icon="Delete" @click="removeItem(active)">删除</el-button>
             </div>
 
@@ -386,11 +416,14 @@ onBeforeUnmount(stopResize)
 .artifact-node-icon { flex: none; color: var(--el-color-warning); }
 .artifact-node-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .artifact-node-meta { flex: none; font-size: 11px; color: var(--el-text-color-secondary); }
+.artifact-dl,
 .artifact-del {
   flex: none; font-size: 13px; color: var(--el-text-color-secondary);
   opacity: 0; cursor: pointer; transition: opacity 0.12s ease, color 0.12s ease;
 }
+.artifact-node:hover .artifact-dl,
 .artifact-node:hover .artifact-del { opacity: 1; }
+.artifact-dl:hover { color: var(--el-color-primary); }
 .artifact-del:hover { color: var(--el-color-danger); }
 
 .artifact-preview { flex: 1; min-width: 0; display: flex; flex-direction: column; }

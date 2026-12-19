@@ -3,6 +3,7 @@ import { extname, join } from 'node:path'
 import { getConfig } from '../store'
 import { freshAgentJwt } from '../identity'
 import { resolveWithin } from './pathsafe'
+import { copyLocalArtifact, downloadAgentArtifact } from './artifact-download'
 
 /**
  * 对话产物(Canvas)读取:
@@ -152,4 +153,19 @@ export async function readLocalArtifact(workspace: string, relPath: string): Pro
     return { kind, name, dataUrl: `data:${mime};base64,${buf.toString('base64')}` }
   }
   return { kind, name, text: buf.toString('utf-8') }
+}
+
+/** 保存在线产物到用户选择的位置(不限制预览类型/大小) */
+export async function saveAgentArtifact(relPath: string, destination: string): Promise<void> {
+  const jwt = await freshAgentJwt()
+  if (!jwt) throw new Error('请先完成企业 SSO 登录')
+  await downloadAgentArtifact(relPath, destination, {
+    baseUrl: getConfig().agentUrl,
+    token: jwt
+  })
+}
+
+/** 保存离线产物到用户选择的位置(限定在会话工作区内) */
+export async function saveLocalArtifact(workspace: string, relPath: string, destination: string): Promise<void> {
+  await copyLocalArtifact(workspace, relPath, destination)
 }

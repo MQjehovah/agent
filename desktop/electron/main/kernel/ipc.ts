@@ -82,9 +82,12 @@ import {
   listLocalArtifacts,
   readAgentArtifact,
   readLocalArtifact,
+  saveAgentArtifact,
+  saveLocalArtifact,
   type ArtifactContent,
   type ArtifactItem
 } from './artifacts'
+import { artifactSaveName } from './artifact-download'
 import {
   consumePickedPaths,
   prunePickedPaths,
@@ -1166,6 +1169,32 @@ async function handleArtifactOpen(
   return shell.openPath(resolveWithin(workspace, String(payload?.relPath ?? '')))
 }
 
+/** 下载产物: 系统保存对话框 → 写文件; 取消返回 canceled */
+async function handleArtifactDownload(
+  event: IpcMainInvokeEvent,
+  payload?: { mode?: string; sessionId?: string; relPath?: string }
+): Promise<{ canceled: boolean; path?: string }> {
+  const relPath = String(payload?.relPath ?? '')
+  if (!relPath) throw new Error('缺少文件路径')
+  if (payload?.mode === 'local') localWorkspaceFor(String(payload?.sessionId ?? ''))
+  const win = BrowserWindow.fromWebContents(event.sender)
+  const options = {
+    defaultPath: join(app.getPath('downloads'), artifactSaveName(relPath))
+  }
+  const result = win ? await dialog.showSaveDialog(win, options) : await dialog.showSaveDialog(options)
+  if (result.canceled || !result.filePath) return { canceled: true }
+  try {
+    if (payload?.mode === 'local') {
+      await saveLocalArtifact(localWorkspaceFor(String(payload?.sessionId ?? '')), relPath, result.filePath)
+    } else {
+      await saveAgentArtifact(relPath, result.filePath)
+    }
+  } catch (err) {
+    throw new Error(`下载失败: ${(err as Error).message}`)
+  }
+  return { canceled: false, path: result.filePath }
+}
+
 /** 删除产物(在线: 服务端「我的工作区」; 离线: 本地会话工作区) */
 async function handleArtifactDelete(
   _event: IpcMainInvokeEvent,
@@ -1681,6 +1710,7 @@ export function registerKernelIpc(): void {
   ipcMain.handle('artifact:read', handleArtifactRead)
   ipcMain.handle('artifact:reveal', handleArtifactReveal)
   ipcMain.handle('artifact:open', handleArtifactOpen)
+  ipcMain.handle('artifact:download', handleArtifactDownload)
   ipcMain.handle('artifact:delete', handleArtifactDelete)
   ipcMain.handle('localagent:attach:import', handleAttachImport)
   ipcMain.handle('localagent:chat', handleChat)
