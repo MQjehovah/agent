@@ -102,6 +102,70 @@ def _compress_generic_json(data: dict, budget: int, tool_name: str) -> str:
     return compressed
 
 
+def _compress_market_execute(data: dict, budget: int) -> str:
+    """市场执行结果：保住 success/ok/status_code 与专家 output，禁止嵌套 result → 字面量 \"...\"。"""
+    if not isinstance(data, dict):
+        return _head_tail(json.dumps(data, ensure_ascii=False), budget)
+
+    success = data.get("success", data.get("ok", False))
+    ok = data.get("ok", success)
+    status_code = data.get("status_code")
+    output = data.get("output") or data.get("summary") or ""
+    result = data.get("result")
+    if not output and isinstance(result, dict):
+        raw_out = result.get("output")
+        if isinstance(raw_out, str):
+            output = raw_out
+    if output is not None and not isinstance(output, str):
+        output = json.dumps(output, ensure_ascii=False)
+
+    compact: dict = {"success": bool(success), "ok": bool(ok)}
+    if status_code is not None:
+        compact["status_code"] = status_code
+    if output:
+        compact["output"] = output
+        compact["summary"] = output if len(output) <= 800 else output[:800]
+
+    if isinstance(result, dict):
+        keep = ("task_id", "agent", "version", "mode", "output", "tool_calls", "error")
+        compact["result"] = {k: result[k] for k in keep if k in result}
+    elif isinstance(result, str):
+        compact["result"] = result
+    elif result is not None:
+        # 对象/列表：序列化后 head_tail，绝不写成字面量 "..."
+        compact["result"] = _head_tail(
+            json.dumps(result, ensure_ascii=False), max(200, budget // 3)
+        )
+
+    text = json.dumps(compact, ensure_ascii=False)
+    if len(text) <= budget:
+        return text
+
+    # 超预算时优先保住 output：缩短 result，再截断 output
+    if isinstance(compact.get("result"), dict):
+        compact["result"] = {
+            k: compact["result"][k]
+            for k in ("agent", "mode", "output", "tool_calls")
+            if k in compact["result"]
+        }
+    if isinstance(compact.get("result"), str) and len(compact["result"]) > 200:
+        compact["result"] = _truncate(compact["result"], 200)
+    text = json.dumps(compact, ensure_ascii=False)
+    if len(text) <= budget:
+        return text
+
+    if output:
+        out_budget = max(200, budget - 180)
+        compact["output"] = _head_tail(output, out_budget)
+        compact["summary"] = compact["output"] if len(compact["output"]) <= 800 else compact["output"][:800]
+        if isinstance(compact.get("result"), dict) and "output" in compact["result"]:
+            compact["result"]["output"] = compact["output"]
+    text = json.dumps(compact, ensure_ascii=False)
+    if len(text) <= budget:
+        return text
+    return _head_tail(text, budget)
+
+
 # ── 按工具类型的专用压缩器 ─────────────────────────────────
 
 def _compress_subagent(data: dict, budget: int) -> str:
@@ -279,6 +343,8 @@ def _compress_web_fetch(data: dict, budget: int) -> str:
 
 _COMPRESSORS = {
     "task": _compress_subagent,
+    "subagent": _compress_subagent,
+    "market_execute": _compress_market_execute,
     "knowledge_search": _compress_knowledge_search,
     "file": _compress_file_read,
     "grep": _compress_grep,

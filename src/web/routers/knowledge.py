@@ -10,10 +10,11 @@ Web 端(员工端)只持有 agent 凭据、无权直连 RAG; 本路由逐请求�
 - GET /api/knowledge/wiki/{page_id}  —— 单页(Wiki 页面 + 正文 + 来源)
 - GET /api/knowledge/search?q=&top_k= —— 混合检索(穿透 RAG /api/search)
 
-仅登录用户可访问(get_authz);未配置 RAG 时返回 503。
+仅登录用户可访问(get_authz);未配置 RAG 时返回 503。每次下游代调落 OBO 审计。
 """
 
 import logging
+import time
 
 import requests
 from fastapi import APIRouter, Query, Request
@@ -79,33 +80,113 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
             return JSONResponse({"error": "unauthorized"}, status_code=401)
         return None
 
+    def _audit(request: Request, *, target: str, method: str, query: str = "",
+               ok: bool, status_code: int, duration_ms: int, force_retry: bool = False,
+               token_source: str = "", error: str = "", hit_count: int = 0):
+        try:
+            from web.obo_audit import record_obo_call, run_fields_from_authz
+
+            fields = run_fields_from_authz(_authz(request))
+            record_obo_call(
+                target=target,
+                method=method,
+                audience="gateway",
+                auth_kind="sso",
+                token_source=token_source,
+                ok=ok,
+                status_code=status_code,
+                duration_ms=duration_ms,
+                hit_count=hit_count,
+                force_retry=force_retry,
+                query=query,
+                error=error,
+                source="agent-web",
+                **fields,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.debug("OBO 审计跳过: %s", exc)
+
     def _rag_call(request: Request, method: str, path: str, *, params=None, json_body=None):
         """以当前用户的 SSO 交换 token 直连 RAG; 401 强制重换重试一次。
 
         无用户 token(无 SSO 会话/交换失败)一律 fail-closed: 返回 (None, 引导文案, 503),
         不回退服务账号。返回 (response, error, status_code)。
         """
+        started = time.monotonic()
         base = client.configure()
+        target = f"rag:{path}"
+        query_preview = ""
+        if isinstance(json_body, dict):
+            query_preview = str(json_body.get("query") or "")
+        elif params and isinstance(params, dict):
+            query_preview = str(params.get("q") or params.get("space_id") or "")
         try:
             uid = int((_authz(request) or {}).get("uid") or 0)
         except Exception:  # noqa: BLE001
             uid = 0
         if not (uid and base):
+            _audit(
+                request, target=target, method=method, query=query_preview,
+                ok=False, status_code=503,
+                duration_ms=int((time.monotonic() - started) * 1000),
+                token_source="none", error=USER_TOKEN_HINT,
+            )
             return None, USER_TOKEN_HINT, 503
         from web.sso_tokens import get_downstream_token
 
+        force_retry = False
+        token_source = "user_exchange"
         for attempt in (0, 1):
             token = get_downstream_token(uid, force=bool(attempt))
             if not token:
+                _audit(
+                    request, target=target, method=method, query=query_preview,
+                    ok=False, status_code=503,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    force_retry=force_retry, token_source="none", error=USER_TOKEN_HINT,
+                )
                 return None, USER_TOKEN_HINT, 503
+            if attempt:
+                force_retry = True
+                token_source = "user_exchange_force"
             resp = _direct_request(
                 method, f"{base}{path}", token, params=params, json_body=json_body
             )
             if resp is not None and resp.status_code != 401:
+                hit_count = 0
+                if path == "/api/search" and resp.status_code < 400:
+                    try:
+                        data = resp.json()
+                        results = data.get("results") if isinstance(data, dict) else None
+                        if isinstance(results, list):
+                            hit_count = len(results)
+                    except Exception:  # noqa: BLE001
+                        pass
+                _audit(
+                    request, target=target, method=method, query=query_preview,
+                    ok=resp.status_code < 400, status_code=resp.status_code,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    force_retry=force_retry, token_source=token_source,
+                    hit_count=hit_count,
+                    error="" if resp.status_code < 400 else f"RAG HTTP {resp.status_code}",
+                )
                 return resp, None, 200
             if resp is None:
+                _audit(
+                    request, target=target, method=method, query=query_preview,
+                    ok=False, status_code=502,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    force_retry=force_retry, token_source=token_source,
+                    error=f"无法连接知识库服务: {base}",
+                )
                 return None, f"无法连接知识库服务: {base}", 502
             logger.info("[知识库代理] 用户 %s 下游令牌失效(401), 重换重试", uid)
+        _audit(
+            request, target=target, method=method, query=query_preview,
+            ok=False, status_code=503,
+            duration_ms=int((time.monotonic() - started) * 1000),
+            force_retry=True, token_source=token_source, error=USER_TOKEN_HINT,
+        )
         return None, USER_TOKEN_HINT, 503
 
     def _unavailable():
@@ -162,7 +243,7 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
             return JSONResponse({"results": [], "total": 0}, status_code=200)
         resp, err, code = _rag_call(
             request, "POST", "/api/search",
-            json_body={"query": query, "top_k": max(1, min(int(top_k or 5), 20))},
+            json_body={"query": query, "top_k": max(1, min(int(top_k or 5), 20)), "mode": "fast"},
         )
         if resp is None:
             return JSONResponse({"error": err}, status_code=code)

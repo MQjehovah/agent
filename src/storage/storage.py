@@ -17,6 +17,9 @@ _storage_instance: Optional["Storage"] = None
 # MCP 调用审计: 错误摘要最大长度 / 查询 limit 硬上限
 MCP_CALL_ERROR_MAX_LEN = 300
 MCP_CALL_QUERY_MAX_LIMIT = 1000
+OBO_CALL_ERROR_MAX_LEN = 300
+OBO_CALL_QUERY_MAX_LIMIT = 1000
+OBO_CALL_QUERY_PREVIEW_MAX = 200
 
 
 def get_storage() -> Optional["Storage"]:
@@ -445,6 +448,33 @@ class Storage:
                 CREATE INDEX IF NOT EXISTS idx_mcp_calls_ts ON mcp_calls(ts);
                 CREATE INDEX IF NOT EXISTS idx_mcp_calls_server ON mcp_calls(server);
                 CREATE INDEX IF NOT EXISTS idx_mcp_calls_tool ON mcp_calls(tool);
+
+                -- OBO 全链路审计(Agent→RAG 等下游代调; 不存 token)
+                CREATE TABLE IF NOT EXISTS obo_calls (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    ts TEXT NOT NULL,
+                    source TEXT DEFAULT 'agent',
+                    target TEXT DEFAULT '',
+                    method TEXT DEFAULT 'POST',
+                    audience TEXT DEFAULT '',
+                    auth_kind TEXT DEFAULT '',
+                    token_source TEXT DEFAULT '',
+                    ok INTEGER DEFAULT 0,
+                    status_code INTEGER DEFAULT 0,
+                    duration_ms INTEGER DEFAULT 0,
+                    hit_count INTEGER DEFAULT 0,
+                    force_retry INTEGER DEFAULT 0,
+                    query_preview TEXT DEFAULT '',
+                    error TEXT DEFAULT '',
+                    conversation_id TEXT DEFAULT '',
+                    user_id TEXT DEFAULT '',
+                    channel TEXT DEFAULT '',
+                    actor_id TEXT DEFAULT '',
+                    subject_id TEXT DEFAULT ''
+                );
+                CREATE INDEX IF NOT EXISTS idx_obo_calls_ts ON obo_calls(ts);
+                CREATE INDEX IF NOT EXISTS idx_obo_calls_target ON obo_calls(target);
+                CREATE INDEX IF NOT EXISTS idx_obo_calls_user ON obo_calls(user_id);
             """)
             # migration: add columns 若缺失则补上（新库已在 CREATE TABLE 定义）
             def _add_col(table: str, col_def: str):
@@ -1495,6 +1525,108 @@ class Storage:
         cutoff = (datetime.now() - timedelta(days=keep_days)).isoformat()
         with self._write_lock, self._get_connection() as conn:
             cur = conn.execute("DELETE FROM mcp_calls WHERE ts < ?", (cutoff,))
+            conn.commit()
+            return max(0, cur.rowcount)
+
+    # ---------------- OBO 全链路审计 ----------------
+
+    def record_obo_call(
+        self,
+        *,
+        source: str = "agent",
+        target: str = "",
+        method: str = "POST",
+        audience: str = "",
+        auth_kind: str = "",
+        token_source: str = "",
+        ok: bool = False,
+        status_code: int = 0,
+        duration_ms: int = 0,
+        hit_count: int = 0,
+        force_retry: bool = False,
+        query: str = "",
+        error: str = "",
+        conversation_id: str = "",
+        user_id: str = "",
+        channel: str = "",
+        actor_id: str = "",
+        subject_id: str = "",
+        ts: str = "",
+    ) -> int:
+        """记录一次 OBO 下游代调(成功/失败都落库), 返回行 id; 不存 token。"""
+        preview = (query or "").replace("\n", " ").strip()[:OBO_CALL_QUERY_PREVIEW_MAX]
+        row = (
+            ts or datetime.now().isoformat(),
+            (source or "agent")[:32],
+            (target or "")[:128],
+            (method or "POST")[:16],
+            (audience or "")[:64],
+            (auth_kind or "")[:32],
+            (token_source or "")[:32],
+            1 if ok else 0,
+            int(status_code or 0),
+            max(0, int(duration_ms or 0)),
+            max(0, int(hit_count or 0)),
+            1 if force_retry else 0,
+            preview,
+            (error or "")[:OBO_CALL_ERROR_MAX_LEN],
+            conversation_id or "",
+            user_id or "",
+            channel or "",
+            actor_id or "",
+            subject_id or "",
+        )
+        with self._write_lock, self._get_connection() as conn:
+            cur = conn.execute("""
+                INSERT INTO obo_calls (
+                    ts, source, target, method, audience, auth_kind, token_source,
+                    ok, status_code, duration_ms, hit_count, force_retry,
+                    query_preview, error, conversation_id, user_id, channel,
+                    actor_id, subject_id)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, row)
+            conn.commit()
+            return cur.lastrowid
+
+    def query_obo_calls(
+        self,
+        limit: int = 100,
+        target: str | None = None,
+        user_id: str | None = None,
+        since: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """查询 OBO 审计(按 id 倒序); limit 上限 1000。"""
+        sql = (
+            "SELECT id, ts, source, target, method, audience, auth_kind, token_source, "
+            "ok, status_code, duration_ms, hit_count, force_retry, query_preview, error, "
+            "conversation_id, user_id, channel, actor_id, subject_id FROM obo_calls"
+        )
+        where: list[str] = []
+        args: list[Any] = []
+        if target:
+            where.append("target = ?")
+            args.append(target)
+        if user_id:
+            where.append("user_id = ?")
+            args.append(user_id)
+        if since:
+            where.append("ts >= ?")
+            args.append(since)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
+        sql += " ORDER BY id DESC LIMIT ?"
+        args.append(max(1, min(int(limit), OBO_CALL_QUERY_MAX_LIMIT)))
+        with self._get_connection() as conn:
+            rows = conn.execute(sql, args).fetchall()
+        return [dict(r) for r in rows]
+
+    def prune_obo_calls(self, keep_days: int = 30) -> int:
+        """删除超过 keep_days 天的 OBO 审计, 返回删除行数(幂等)。"""
+        if keep_days <= 0:
+            return 0
+        cutoff = (datetime.now() - timedelta(days=keep_days)).isoformat()
+        with self._write_lock, self._get_connection() as conn:
+            cur = conn.execute("DELETE FROM obo_calls WHERE ts < ?", (cutoff,))
             conn.commit()
             return max(0, cur.rowcount)
 
