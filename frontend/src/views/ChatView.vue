@@ -104,16 +104,6 @@ function removeAttachment(i: number) {
   pendingAttachments.value.splice(i, 1)
 }
 
-/** 入口: company=零号员工(企业单例) / personal=我的员工助手(个人实例) */
-const entryScope = ref<'company' | 'personal'>('company')
-watch(entryScope, () => {
-  if (sessionId.value) newSession()
-})
-const entryLabel = computed(() => (entryScope.value === 'personal' ? '员工助手' : '零号员工'))
-function onEntry(c: 'company' | 'personal') {
-  entryScope.value = c
-}
-
 async function loadOnlineModel(): Promise<void> {
   try {
     const s = await api<{ model?: string }>('/api/agent/status')
@@ -423,7 +413,7 @@ function send() {
       message: text,
       session_id: sessionId.value || undefined,
       permission_mode: permMode.value,
-      scope: entryScope.value,
+      scope: 'company',
       attachments: imgs.length ? imgs.map((a) => ({ ref: a.ref, name: a.name })) : undefined
     },
     (ev) => {
@@ -616,8 +606,8 @@ onBeforeUnmount(() => {
       </header>
       <div ref="scrollRef" class="chat-scroll" @scroll.passive="onScroll">
         <div v-if="messages.length === 0" class="chat-empty">
-          <h1>你好，我是{{ entryLabel }}</h1>
-          <p>{{ entryScope === 'personal' ? '你的专属工作助手' : '你的全能 AI 助手' }}</p>
+          <h1>你好，我是零号员工</h1>
+          <p>你的全能 AI 助手</p>
           <div class="suggestions">
             <button v-for="s in suggestions" :key="s" class="suggestion" @click="input = s">{{ s }}</button>
           </div>
@@ -783,15 +773,7 @@ onBeforeUnmount(() => {
         </div>
         <div class="composer-foot">
           <div class="foot-left">
-            <el-dropdown trigger="click" :disabled="streaming" @command="onEntry">
-              <button class="foot-chip" :disabled="streaming">在线 · {{ entryLabel }}<span class="foot-caret">▾</span></button>
-              <template #dropdown>
-                <el-dropdown-menu>
-                  <el-dropdown-item command="company">在线 · 零号员工 <el-icon v-if="entryScope === 'company'" class="mode-check"><Check /></el-icon></el-dropdown-item>
-                  <el-dropdown-item command="personal">在线 · 员工助手 <el-icon v-if="entryScope === 'personal'" class="mode-check"><Check /></el-icon></el-dropdown-item>
-                </el-dropdown-menu>
-              </template>
-            </el-dropdown>
+            <span class="foot-chip entry-static">在线 · 零号员工</span>
             <el-dropdown trigger="click" :disabled="streaming" @command="(c: 'default' | 'smart' | 'auto') => (permMode = c)">
               <button class="foot-chip" :disabled="streaming" :title="PERM_MODES[permMode].hint">
                 权限 · {{ permLabel }}<span class="foot-caret">▾</span>
@@ -806,7 +788,7 @@ onBeforeUnmount(() => {
               </template>
             </el-dropdown>
           </div>
-          <span class="foot-hint">由{{ entryLabel }}云端执行</span>
+          <span class="foot-hint">由零号员工云端执行</span>
         </div>
       </footer>
     </div>
@@ -814,6 +796,13 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.foot-chip.entry-static {
+  cursor: default;
+}
+.foot-chip.entry-static:hover {
+  border-color: var(--el-border-color-lighter);
+  color: var(--el-text-color-regular);
+}
 .ask-bar {
   border: 1px solid #f0c36d;
   background: #fffbe8;
