@@ -49,7 +49,9 @@ class RetrievalTool(BuiltinTool):
         return (
             "从知识库中检索与查询相关的文档片段。"
             "当需要查找任何类型的知识、文档、资料时使用。"
-            "返回最相关的文档片段列表，包含标题、内容摘要和相关度分数。"
+            "返回结果包含匹配章节/段落原文片段、标题和相关度分数，可直接据此回答。"
+            "如果片段不足以回答，最多换一个更具体的关键词重试一次；仍不足就如实说明知识库未找到，"
+            "不要用 shell/file 读取知识库内部接口或数据库。"
         )
 
     @property
@@ -208,9 +210,23 @@ class RetrievalTool(BuiltinTool):
         formatted = []
         for item in results:
             if isinstance(item, dict):
+                base = str(item.get("content") or "").strip()
+                parts = [base] if base else []
+                seen = {base} if base else set()
+                chunks = item.get("chunks") or []
+                if isinstance(chunks, list):
+                    for chunk in chunks[:3]:
+                        if not isinstance(chunk, dict):
+                            continue
+                        text = str(chunk.get("content") or "").strip()
+                        if not text or text in seen:
+                            continue
+                        seen.add(text)
+                        ctx = str(chunk.get("context") or "").strip()
+                        parts.append(f"【{ctx}】\n{text}" if ctx else text)
                 formatted.append({
                     "title": item.get("title", ""),
-                    "content": item.get("content", ""),
+                    "content": "\n\n".join(parts)[:2400],
                     "score": item.get("score", 0),
                     "source": item.get("source", ""),
                 })
