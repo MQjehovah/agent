@@ -238,6 +238,8 @@ export interface ChatStreamEvent {
     | 'subagent_round_start'
     /** agent 反问(权限确认/ask_user), 需 POST /api/chat/answer 回答 */
     | 'ask'
+    /** Market 工具审批要求的暂停事件 */
+    | 'approval_required'
   content?: string
   data?: ToolEventData
   /** ask 事件字段(扁平形式) */
@@ -245,6 +247,78 @@ export interface ChatStreamEvent {
   question?: string
   options?: string[]
   default?: string
+  /** Market 工具审批字段 */
+  approvals?: MarketToolApproval[]
+  run_id?: string
+  status?: string
+}
+
+/** Market Agent Runtime 会话 */
+export interface MarketConversation {
+  id: string
+  agent_id?: string
+  agent_name?: string
+  agent_version?: string
+  owner_id?: string
+  title?: string
+  channel?: string
+  context?: Record<string, unknown>
+  created_at?: string
+  updated_at?: string
+}
+
+/** Market Agent Runtime 会话消息 */
+export interface MarketConversationMessage {
+  id: string
+  conversation_id?: string
+  role: string
+  content: string
+  name?: string
+  tool_call_id?: string
+  run_id?: string
+  meta?: Record<string, unknown>
+  created_at?: string
+}
+
+/** Market Agent Runtime 审批单 */
+export interface MarketToolApproval {
+  id: string
+  run_id?: string
+  conversation_id?: string
+  agent_name?: string
+  tool_call_id?: string
+  tool_name: string
+  arguments?: Record<string, unknown>
+  status?: string
+  comment?: string
+  created_at?: string
+  decided_at?: string
+  expires_at?: string
+}
+
+/** Market 会话详情响应 */
+export interface MarketConversationDetail {
+  conversation: MarketConversation
+  messages: MarketConversationMessage[]
+}
+
+/** Market 会话消息发送结果（非流式/审批恢复） */
+export interface MarketChatResult {
+  conversation_id: string
+  run_id?: string
+  status: string
+  output?: string
+  tool_calls?: number
+  steps?: Array<Record<string, unknown>>
+  approvals?: MarketToolApproval[]
+  message_id?: string
+}
+
+/** Market 审批决定响应 */
+export interface MarketApprovalDecision {
+  approval: MarketToolApproval
+  run?: MarketChatResult | null
+  pending_count: number
 }
 
 /** Wiki 目录中的单页元信息(GET /api/wiki) */

@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Refresh } from '@element-plus/icons-vue'
-import { agentApi } from '../api/agent'
+import { marketAgentApi, marketMessagesToHistory } from '../api/marketAgent'
 import type { HistoryMessage } from '../api/types'
 import {
   canContinueInDesktop,
@@ -41,6 +41,7 @@ function rowChannelLabel(row: SessionListItem): string {
 function rowChannelTagType(row: SessionListItem): 'primary' | 'success' | 'warning' | 'info' {
   switch (rowChannelKind(row)) {
     case 'web':
+    case 'desktop':
       return 'primary'
     case 'dingtalk':
       return 'success'
@@ -79,8 +80,8 @@ async function openSession(s: SessionListItem) {
       // 轨迹回填消息不在查看视图里展示
       viewMessages.value = (stored ?? []).filter((m) => m.role !== 'tool')
     } else {
-      const res = await agentApi.sessionMessages(s.id)
-      viewMessages.value = res.messages ?? []
+      const res = await marketAgentApi.conversationMessages(s.id)
+      viewMessages.value = marketMessagesToHistory(res.messages ?? [])
     }
   } catch (err) {
     ElMessage.error(`加载消息失败:${(err as Error).message}`)
@@ -107,10 +108,10 @@ function continueSession(s: SessionListItem) {
       .catch((err: Error) => ElMessage.error(`加载消息失败:${err.message}`))
     return
   }
-  void agentApi
-    .sessionMessages(s.id)
+  void marketAgentApi
+    .conversationMessages(s.id)
     .then((res) => {
-      chat.loadHistory(s.id, res.messages ?? [])
+      chat.loadHistory(s.id, marketMessagesToHistory(res.messages ?? []), { channelKind: 'desktop' })
       void router.push('/chat')
     })
     .catch((err) => ElMessage.error(`加载消息失败:${(err as Error).message}`))

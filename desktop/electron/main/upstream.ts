@@ -136,7 +136,10 @@ async function handleStreamStart(
         let message = `请求失败(HTTP ${res.status})`
         try {
           const parsed = JSON.parse(text) as Record<string, unknown>
-          if (parsed?.error) message = String(parsed.error)
+          const detail = parsed?.detail ?? parsed?.error ?? parsed?.message
+          if (detail !== undefined && detail !== null && detail !== '') {
+            message = typeof detail === 'string' ? detail : JSON.stringify(detail)
+          }
         } catch {
           // 保留默认消息
         }

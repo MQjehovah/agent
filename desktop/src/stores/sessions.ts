@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { agentApi } from '../api/agent'
+import { conversationsToSessions, marketAgentApi } from '../api/marketAgent'
 import type { LocalSessionMeta, SessionInfo } from '../api/types'
 
 /** 会话列表统一展示形状:agent 与本地会话归一化后的条目 */
@@ -37,7 +37,7 @@ export function sessionArchiveKey(mode: 'agent' | 'local', id: string): string {
 }
 
 /** 渠道细类(与后端 storage.conversation_kind 对齐): 区分 web / 钉钉私聊 / 钉钉群 */
-export type ChannelKind = 'web' | 'dingtalk' | 'dingtalk_group' | 'local' | 'other'
+export type ChannelKind = 'web' | 'desktop' | 'dingtalk' | 'dingtalk_group' | 'local' | 'other'
 
 /** 从会话 ID 前缀兜底解析渠道细类(后端 channel_kind 缺失时使用) */
 export function channelKindFromId(id: string): ChannelKind {
@@ -54,6 +54,8 @@ export function channelLabel(kind: string | undefined): string {
   switch (kind) {
     case 'web':
       return 'Web'
+    case 'desktop':
+      return '桌面'
     case 'dingtalk':
       return '钉钉私聊'
     case 'dingtalk_group':
@@ -65,10 +67,16 @@ export function channelLabel(kind: string | undefined): string {
   }
 }
 
-/** 会话是否可在 dashboard 内续聊: 仅 web(在线)与本地会话; 钉钉会话只读 */
+/** 渠道是否支持在桌面端续聊: Market 桌面会话与旧 web 会话可写, 钉钉等外部渠道只读 */
+export function isWritableChannel(kind: string | undefined): boolean {
+  return kind === 'web' || kind === 'desktop' || kind === 'local' || !kind
+}
+
+/** 会话是否可在 dashboard 内续聊: 仅 web/desktop(在线)与本地会话; 钉钉会话只读 */
 export function canContinueInDesktop(item: { mode: 'agent' | 'local'; id: string; channelKind?: string }): boolean {
   if (item.mode === 'local') return true
-  return (item.channelKind || channelKindFromId(item.id)) === 'web'
+  const kind = item.channelKind || channelKindFromId(item.id)
+  return kind === 'web' || kind === 'desktop'
 }
 
 /** agent + 本地会话合并视图,置顶优先、其余按更新时间倒序(纯函数便于单测) */
@@ -80,7 +88,7 @@ export function mergeSessionList(agentSessions: SessionInfo[], localSessions: Lo
     title: (s.title ?? '').trim() || s.id.split(':').slice(2).join(':') || s.id,
     pinned: Boolean(s.pinned),
     channel: s.channel,
-    channelKind: s.channel_kind || channelKindFromId(s.id),
+    channelKind: s.channel_kind || (s.channel === 'desktop' ? 'desktop' : channelKindFromId(s.id)),
     createdAt: toMillis(s.first_accessed ?? s.created_at ?? 0),
     updatedAt: toMillis(s.last_accessed ?? s.first_accessed ?? s.created_at ?? 0),
     messageCount: s.messages ?? s.message_count,
@@ -149,15 +157,15 @@ export const useSessionsStore = defineStore('sessions', {
       try {
         // 本地/归档列表失败不阻断 agent 列表(反之亦然),各自静默降级
         const [agentRes, localRes, archiveRes] = await Promise.allSettled([
-          agentApi.listSessions(),
+          marketAgentApi.listConversations(),
           window.desktop.invoke<LocalSessionMeta[]>('localagent:sessions:list'),
           window.desktop.invoke<string[]>('sessions:archive:list')
         ])
-        // 先落本地列表,避免 agent 失败分支提前 throw 时本地列表滞留旧数据
+        // 先落本地列表,避免 Market 失败分支提前 throw 时本地列表滞留旧数据
         this.localSessions = localRes.status === 'fulfilled' ? (localRes.value ?? []) : []
         this.archivedKeys = archiveRes.status === 'fulfilled' ? (archiveRes.value ?? []) : []
         if (agentRes.status === 'fulfilled') {
-          this.agentSessions = agentRes.value.sessions ?? []
+          this.agentSessions = conversationsToSessions(agentRes.value ?? [])
           this.loaded = true
         } else {
           this.loaded = false
@@ -172,7 +180,7 @@ export const useSessionsStore = defineStore('sessions', {
       if (mode === 'local') {
         await window.desktop.invoke('localagent:sessions:delete', id)
       } else {
-        await agentApi.deleteSession(id)
+        await marketAgentApi.deleteConversation(id)
       }
       // 删除后清理归档键,避免归档集合残留幽灵会话(尽力而为)
       const key = sessionArchiveKey(mode, id)
@@ -182,19 +190,17 @@ export const useSessionsStore = defineStore('sessions', {
       await this.refresh(true)
     },
 
-    /** 置顶/取消置顶(仅在线会话) */
-    async setPinned(id: string, pinned: boolean, mode: 'agent' | 'local' = 'agent') {
+    /** 置顶/取消置顶: Market 会话暂不支持置顶, 保留本地/旧调用兼容 */
+    async setPinned(_id: string, _pinned: boolean, mode: 'agent' | 'local' = 'agent') {
       if (mode === 'local') return
-      await agentApi.updateSession(id, { pinned })
-      await this.refresh(true)
     },
 
-    /** 重命名(本地写回会话 meta, 在线走 agent 接口) */
+    /** 重命名(本地写回会话 meta, 在线走 Market 会话接口) */
     async rename(id: string, title: string, mode: 'agent' | 'local' = 'agent') {
       if (mode === 'local') {
         await window.desktop.invoke('localagent:sessions:rename', { id, title })
       } else {
-        await agentApi.updateSession(id, { title })
+        await marketAgentApi.updateConversation(id, { title })
       }
       await this.refresh(true)
     },

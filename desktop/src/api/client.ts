@@ -39,10 +39,14 @@ export async function request<T>(service: ServiceName, path: string, options: Re
     // 非 JSON 响应按原文处理
   }
   if (res.status >= 400) {
-    const msg =
-      data && typeof data === 'object' && 'error' in (data as Record<string, unknown>)
-        ? String((data as Record<string, unknown>).error)
-        : `请求失败(HTTP ${res.status})`
+    let msg = `请求失败(HTTP ${res.status})`
+    if (data && typeof data === 'object') {
+      const body = data as Record<string, unknown>
+      const detail = body.detail ?? body.error ?? body.message
+      if (detail !== undefined && detail !== null && detail !== '') {
+        msg = typeof detail === 'string' ? detail : JSON.stringify(detail)
+      }
+    }
     throw new ApiError(res.status, msg)
   }
   return data as T

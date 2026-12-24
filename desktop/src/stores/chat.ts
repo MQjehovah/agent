@@ -1,15 +1,17 @@
 import { computed, ref } from 'vue'
 import { defineStore } from 'pinia'
 import { agentApi } from '../api/agent'
+import { marketAgentApi } from '../api/marketAgent'
 import type {
   ChatStreamEvent,
   HistoryMessage,
   LocalSessionMeta,
   LocalStoredMessage,
+  MarketToolApproval,
   ToolEventData
 } from '../api/types'
 import { useSettingsStore } from './settings'
-import { useSessionsStore, channelKindFromId } from './sessions'
+import { useSessionsStore, channelKindFromId, isWritableChannel } from './sessions'
 import { shouldNotifyStreamFinish, streamInterrupted } from '../utils/stream'
 
 export interface ToolTrace {
@@ -37,13 +39,15 @@ export interface UiMessage {
 
 /** 权限确认/反问弹窗数据: 本地 permission_request 或在线 agent ask 事件 */
 export interface PendingPermission {
-  /** 'local' → localagent:permissions-respond; 'online' → POST /api/chat/answer */
-  mode: 'local' | 'online'
+  /** 'local' → localagent:permissions-respond; 'online' → 旧 agent ask; 'market' → Market 工具审批 */
+  mode: 'local' | 'online' | 'market'
   requestId: string
   tool: string
   summary: string
   /** 在线 ask 的可选项(如 ["允许","拒绝"]) */
   options?: string[]
+  /** Market 审批所属 run */
+  runId?: string
 }
 
 /**
@@ -92,19 +96,6 @@ function nextId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${seq}`
 }
 
-/**
- * 生成服务端认可的会话 ID。
- *
- * agent 侧只接受 `web:{uid}:{rand}` 形态（续聊写回仅允许 `web:` 前缀会话，
- * 其它前缀会被判定为钉钉等外部渠道而拒绝续聊），uid 取自 /api/auth/me。
- */
-function newSessionId(uid: string): string {
-  const hex = Array.from(crypto.getRandomValues(new Uint8Array(4)))
-    .map((b) => b.toString(16).padStart(2, '0'))
-    .join('')
-  return `web:${uid}:${hex}`
-}
-
 function traceLabel(data: ToolEventData, kind: ToolTrace['kind']): string {
   if (kind === 'subagent') return `子代理 ${data.agent_name || data.name || ''}`.trim()
   return String(data.name || 'tool')
@@ -123,6 +114,24 @@ function resultText(result: unknown): string {
 /** 本地工具结果可能很大(整文件读取),轨迹里截断展示 */
 function truncateText(s: string, max: number): string {
   return s.length > max ? s.slice(0, max) + '…' : s
+}
+
+/** Market 工具审批单 → 权限确认弹窗数据 */
+function marketPermission(approval: MarketToolApproval): PendingPermission {
+  let summary = '{}'
+  try {
+    summary = JSON.stringify(approval.arguments ?? {}, null, 2)
+  } catch {
+    summary = String(approval.arguments ?? '')
+  }
+  return {
+    mode: 'market',
+    requestId: approval.id,
+    tool: approval.tool_name || 'tool',
+    summary,
+    options: ['允许', '拒绝'],
+    runId: approval.run_id
+  }
 }
 
 function blankMessage(role: 'user' | 'assistant'): UiMessage {
@@ -171,6 +180,9 @@ export const useChatStore = defineStore('chat', () => {
   // ===== 并发流的控制句柄(不可序列化, 不进 state) =====
   /** 在线会话进行中的请求控制器, 按会话 id 隔离 */
   const onlineAborts = new Map<string, AbortController>()
+  /** Market 工具审批队列与审批中气泡(按会话 id 隔离) */
+  const marketApprovalQueues = new Map<string, MarketToolApproval[]>()
+  const marketApprovalMessageIds = new Map<string, string>()
   /** 本地会话进行中的流: streamId(停止) + unsub(摘除监听), 按会话 id 隔离 */
   const localStreams = new Map<string, { streamId: string; unsub: () => void }>()
 
@@ -310,7 +322,11 @@ export const useChatStore = defineStore('chat', () => {
    *
    * 若目标会话正在本地跑(已有 bucket.streaming), 只切换不覆盖, 避免打断实时气泡。
    */
-  function loadHistory(id: string, history: HistoryMessage[]): void {
+  function loadHistory(
+    id: string,
+    history: HistoryMessage[],
+    options: { channelKind?: string } = {}
+  ): void {
     const existing = conversations.value[id]
     if (existing?.streaming) {
       setActive(id)
@@ -319,7 +335,7 @@ export const useChatStore = defineStore('chat', () => {
     const list = normalizeHistory(history)
     const conv = ensureConversation(id, {
       mode: 'agent',
-      channelKind: channelKindFromId(id),
+      channelKind: options.channelKind ?? channelKindFromId(id),
       workspace: '',
       ephemeral: false,
       error: '',
@@ -427,6 +443,8 @@ export const useChatStore = defineStore('chat', () => {
       }
     }
     delete conversations.value[id]
+    marketApprovalQueues.delete(id)
+    marketApprovalMessageIds.delete(id)
     if (activeId.value === id) activeId.value = ''
   }
 
@@ -466,34 +484,35 @@ export const useChatStore = defineStore('chat', () => {
       return
     }
 
-    // 非 web 在线会话(钉钉等)只读: 阻止写回(服务端会 400), 给出明确提示
-    if (sessionId.value && currentChannelKind.value && currentChannelKind.value !== 'web') {
+    // 非桌面/旧 web 在线会话(钉钉等)只读: 阻止写回, 给出明确提示
+    if (sessionId.value && currentChannelKind.value && !isWritableChannel(currentChannelKind.value)) {
       error.value = '该会话来自钉钉等外部渠道，仅支持查看历史，请回到对应渠道继续对话'
       return
     }
 
     let conv = activeConversation()
-    // 无当前会话 / 强制新建 / 无 bucket: 生成新会话(已有在跑会话保留在后台)
+    // 无当前会话 / 强制新建 / 无 bucket: 在 Market 创建零号员工会话(已有在跑会话保留在后台)
     if (!sessionId.value || options.forceNewSession || !conv) {
-      const uid = await resolveAgentUid()
-      if (!uid) {
-        error.value = '无法获取账号信息，请重新登录后再试'
+      try {
+        const created = await marketAgentApi.createConversation()
+        if (!created?.id) throw new Error('Market 会话创建失败')
+        conv = ensureConversation(created.id, {
+          mode: 'agent',
+          channelKind: 'desktop',
+          messages: [],
+          error: '',
+          pendingPermission: null
+        })
+        setActive(created.id)
+        pruneConversations()
+      } catch (err) {
+        error.value = (err as Error).message || 'Market 服务暂时不可用'
         return
       }
-      const id = newSessionId(uid)
-      conv = ensureConversation(id, {
-        mode: 'agent',
-        channelKind: 'web',
-        messages: [],
-        error: '',
-        pendingPermission: null
-      })
-      setActive(id)
-      pruneConversations()
     }
     // 同一会话已在跑: 忽略重复发送(UI 亦会禁用)
     if (conv.streaming) return
-    if (conv.channelKind && conv.channelKind !== 'web') return
+    if (conv.channelKind && !isWritableChannel(conv.channelKind)) return
 
     const reply = pushTurn(conv, message)
     conv.streaming = true
@@ -510,9 +529,9 @@ export const useChatStore = defineStore('chat', () => {
 
     let aborted = false
     try {
-      const settings = useSettingsStore()
-      const outcome = await agentApi.streamChat(
-        { message, session_id: conv.id, permission_mode: settings.permissionMode },
+      const outcome = await marketAgentApi.streamMessage(
+        conv.id,
+        message,
         apply,
         controller.signal
       )
@@ -555,7 +574,7 @@ export const useChatStore = defineStore('chat', () => {
   /** 在线会话: 重试被中断的最后一轮(删除末尾助手占位后, 重发最后一条用户消息) */
   async function retryOnlineTurn(): Promise<void> {
     if (streaming.value || sessionMode.value === 'local') return
-    if (sessionId.value && currentChannelKind.value && currentChannelKind.value !== 'web') return
+    if (sessionId.value && currentChannelKind.value && !isWritableChannel(currentChannelKind.value)) return
     const conv = activeConversation()
     if (!conv) return
     let lastUser = -1
@@ -776,7 +795,49 @@ export const useChatStore = defineStore('chat', () => {
     if (conv.pendingPermission?.mode === 'online') conv.pendingPermission = null
   }
 
-  /** 回答权限确认(local 工具权限 / online agent ask):先收起弹窗再回传 */
+  /** Market 工具审批:决定后若同 run 仍有待审批项则弹出下一个,否则回填执行结果 */
+  async function applyMarketDecision(
+    conv: Conversation,
+    req: PendingPermission,
+    approved: boolean
+  ): Promise<void> {
+    const res = await marketAgentApi.decideApproval(req.requestId, approved)
+    const run = res.run ?? null
+    let queue = (marketApprovalQueues.get(conv.id) ?? []).filter((a) => a.id !== req.requestId)
+    const runApprovals = run?.approvals ?? []
+    if (run?.status === 'waiting_approval' && runApprovals.length) {
+      marketApprovalQueues.set(conv.id, runApprovals)
+      conv.pendingPermission = marketPermission(runApprovals[0])
+      return
+    }
+    if (res.pending_count > 0) {
+      if (!queue.length && req.runId) {
+        const pending = await marketAgentApi.listApprovals().catch(() => [])
+        queue = pending.filter((a) => a.run_id === req.runId)
+      }
+      if (queue.length) {
+        marketApprovalQueues.set(conv.id, queue)
+        conv.pendingPermission = marketPermission(queue[0])
+        return
+      }
+    }
+    const msgId = marketApprovalMessageIds.get(conv.id) ?? ''
+    const target =
+      conv.messages.find((m) => m.id === msgId) ??
+      [...conv.messages].reverse().find((m) => m.role === 'assistant')
+    if (target) {
+      const output = (run?.output ?? '').trim()
+      target.content =
+        output || (approved ? '已允许执行该工具调用。' : '已拒绝执行该工具调用。')
+      // 审批通过后工具可能已执行:把最后一条未回填的工具轨迹标为已处理
+      const pending = [...target.tools].reverse().find((t) => t.result === undefined)
+      if (pending && run) pending.result = '已审批并完成'
+    }
+    marketApprovalQueues.delete(conv.id)
+    marketApprovalMessageIds.delete(conv.id)
+  }
+
+  /** 回答权限确认(local 工具权限 / online agent ask / market 工具审批):先收起弹窗再回传 */
   async function respondPermission(
     decision: 'allow' | 'deny' | 'allow_session' | 'allow_always' | string
   ): Promise<void> {
@@ -785,6 +846,18 @@ export const useChatStore = defineStore('chat', () => {
     const req = conv.pendingPermission
     if (!req) return
     conv.pendingPermission = null
+    if (req.mode === 'market') {
+      const normalized = String(decision).trim().toLowerCase()
+      const approved = ['允许', '同意', 'allow', 'approved', 'yes'].includes(normalized)
+      try {
+        await applyMarketDecision(conv, req, approved)
+      } catch (err) {
+        // 提交失败: 恢复待审批状态以便重试, 并给出明确提示
+        conv.pendingPermission = req
+        throw new Error(`提交审批失败: ${(err as Error).message}`)
+      }
+      return
+    }
     if (req.mode === 'online') {
       try {
         await agentApi.answerAsk(req.requestId, String(decision))
@@ -874,6 +947,16 @@ export const useChatStore = defineStore('chat', () => {
             ts: Date.now()
           })
         target.subagentRunning = false
+        break
+      }
+      case 'approval_required': {
+        const approvals = event.approvals ?? []
+        if (approvals.length) {
+          marketApprovalQueues.set(conv.id, approvals)
+          marketApprovalMessageIds.set(conv.id, target.id)
+          conv.pendingPermission = marketPermission(approvals[0])
+          target.content = `该操作需要人工审批（${approvals[0].tool_name}），请确认是否允许执行。`
+        }
         break
       }
       case 'done':

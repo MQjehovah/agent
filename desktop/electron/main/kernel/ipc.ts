@@ -1534,18 +1534,19 @@ async function handleEditAndResend(
 
 // ---- 会话归档(D1)与会话导出(D2) ----
 
-/** agent 会话接口 GET(带用户 agent JWT), 错误解析出可读原因 */
-async function agentApiGet<T>(path: string): Promise<T> {
-  const jwt = await freshAgentJwt()
-  if (!jwt) throw new Error('请先完成企业 SSO 登录')
-  const base = getConfig().agentUrl.replace(/\/+$/, '')
-  const res = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${jwt}` } })
+/** Market 会话接口 GET(带用户平台 token), 错误解析出可读原因 */
+async function marketApiGet<T>(path: string): Promise<T> {
+  const token = await freshGatewayToken()
+  if (!token) throw new Error('请先完成企业 SSO 登录')
+  const base = getConfig().marketUrl.replace(/\/+$/, '')
+  const res = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${token}` } })
   if (!res.ok) {
     const text = await res.text().catch(() => '')
-    let reason = `agent 接口失败(HTTP ${res.status})`
+    let reason = `Market 接口失败(HTTP ${res.status})`
     try {
-      const parsed = JSON.parse(text) as { error?: string }
-      if (parsed?.error) reason = String(parsed.error)
+      const parsed = JSON.parse(text) as { error?: string; detail?: string; message?: string }
+      const detail = parsed?.detail ?? parsed?.error ?? parsed?.message
+      if (detail) reason = String(detail)
     } catch {
       // 非 JSON 响应保留默认原因
     }
@@ -1555,27 +1556,33 @@ async function agentApiGet<T>(path: string): Promise<T> {
 }
 
 /**
- * 在线会话导出数据: 标题优先取列表命中项, 未命中(如 200 条上限外)回退渲染层传入的已知标题,
- * 再回退「会话 <id>」; 消息走既有 messages 端点。
+ * 在线(零号员工)会话导出数据: 从 Market Agent Runtime 读取会话列表与消息。
+ * 标题优先取远端会话标题, 缺失回退渲染层传入的已知标题, 再回退「会话 <id>」。
  */
 async function fetchAgentExportSession(sessionId: string, titleHint: string): Promise<ExportSession> {
-  const historyRes = await agentApiGet<{ sessions?: Array<Record<string, unknown>> }>(
-    '/api/agent/sessions/history?limit=200'
+  const agent = encodeURIComponent('zero-employee')
+  const conversations = await marketApiGet<Array<Record<string, unknown>>>(
+    `/api/runtime/agents/${agent}/conversations`
   )
-  const hit = (historyRes.sessions ?? []).find((s) => String(s.id) === sessionId)
-  const messagesRes = await agentApiGet<{ messages?: AgentHistoryMessage[] }>(
-    `/api/agent/sessions/messages?session_id=${encodeURIComponent(sessionId)}`
-  )
-  const title = String(hit?.title ?? '').trim() || titleHint
+  const hit = conversations.find((c) => String(c.id) === sessionId)
+  const detail = await marketApiGet<{
+    conversation?: Record<string, unknown>
+    messages?: Array<{ role?: string; content?: string; created_at?: string }>
+  }>(`/api/runtime/conversations/${encodeURIComponent(sessionId)}/messages`)
+  const title = String(hit?.title ?? detail.conversation?.title ?? '').trim() || titleHint
+  const history: AgentHistoryMessage[] = (detail.messages ?? []).map((m) => ({
+    role: m.role ?? '',
+    content: m.content ?? ''
+  }))
   return agentToExportSession(
     {
       id: sessionId,
       title,
-      first_accessed: hit?.first_accessed,
-      last_accessed: hit?.last_accessed,
-      created_at: hit?.created_at
+      first_accessed: hit?.created_at ?? detail.conversation?.created_at,
+      last_accessed: hit?.updated_at ?? detail.conversation?.updated_at,
+      created_at: hit?.created_at ?? detail.conversation?.created_at
     },
-    messagesRes.messages ?? []
+    history
   )
 }
 
@@ -1587,7 +1594,7 @@ function parseSessionKey(key: unknown): { mode: string; id: string } {
   return { mode: normalized.slice(0, sep), id: normalized.slice(sep + 1) }
 }
 
-/** 读导出数据源: 本地会话直接读存储(临时会话拒绝), 在线会话拉 agent 接口 */
+/** 读导出数据源: 本地会话直接读存储(临时会话拒绝), 在线会话拉 Market 接口 */
 async function loadExportSession(key: unknown, titleHint: string): Promise<ExportSession> {
   const { mode, id } = parseSessionKey(key)
   if (mode === 'local') {

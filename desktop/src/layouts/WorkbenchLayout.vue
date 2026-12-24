@@ -18,7 +18,6 @@ import {
   Setting,
   SwitchButton,
   Timer,
-  Top,
   UserFilled
 } from '@element-plus/icons-vue'
 import {
@@ -30,7 +29,7 @@ import {
 } from '../stores/sessions'
 import { useChatStore } from '../stores/chat'
 import { useSettingsStore } from '../stores/settings'
-import { agentApi } from '../api/agent'
+import { marketAgentApi, marketMessagesToHistory } from '../api/marketAgent'
 import CommandPalette from '../components/CommandPalette.vue'
 import logoUrl from '../assets/logo.svg'
 
@@ -102,14 +101,12 @@ async function handleOpenSession(sessionId: string): Promise<void> {
     await openSession(again)
     return
   }
-  if (sessionId.startsWith('web:')) {
-    try {
-      const res = await agentApi.sessionMessages(sessionId)
-      chat.loadHistory(sessionId, res.messages ?? [])
-      void router.push('/chat')
-    } catch (err) {
-      ElMessage.error(`加载消息失败:${(err as Error).message}`)
-    }
+  try {
+    const res = await marketAgentApi.conversationMessages(sessionId)
+    chat.loadHistory(sessionId, marketMessagesToHistory(res.messages ?? []), { channelKind: 'desktop' })
+    void router.push('/chat')
+  } catch (err) {
+    ElMessage.error(`加载消息失败:${(err as Error).message}`)
   }
 }
 
@@ -136,6 +133,8 @@ function sideChannelShort(s: SessionListItem): string {
   switch (sideChannelKind(s)) {
     case 'web':
       return 'Web'
+    case 'desktop':
+      return '桌面'
     case 'dingtalk':
       return '钉钉'
     case 'dingtalk_group':
@@ -168,8 +167,8 @@ async function openSession(s: SessionListItem) {
     if (s.mode === 'local') {
       await chat.loadLocalMessages(s.id, { workspace: s.workspace, ephemeral: s.ephemeral })
     } else {
-      const res = await agentApi.sessionMessages(s.id)
-      chat.loadHistory(s.id, res.messages ?? [])
+      const res = await marketAgentApi.conversationMessages(s.id)
+      chat.loadHistory(s.id, marketMessagesToHistory(res.messages ?? []), { channelKind: 'desktop' })
     }
     void router.push('/chat')
   } catch (err) {
@@ -181,15 +180,6 @@ async function openSession(s: SessionListItem) {
 async function onSessionCommand(cmd: string, s: SessionListItem) {
   if (cmd === 'delete') {
     await removeSession(s)
-    return
-  }
-  if (cmd === 'pin') {
-    try {
-      await sessionsStore.setPinned(s.id, !s.pinned, s.mode)
-      ElMessage.success(s.pinned ? '已取消置顶' : '已置顶')
-    } catch (err) {
-      ElMessage.error(`操作失败:${(err as Error).message}`)
-    }
     return
   }
   if (cmd === 'rename') {
@@ -448,7 +438,6 @@ async function doLogout() {
                   class="side-session-tag"
                   title="退出后自动删除，不落历史"
                 >临时</span>
-                <el-icon v-if="s.pinned" :size="11" class="side-session-pin" title="已置顶"><Top /></el-icon>
                 <span class="side-session-time">{{ formatTime(s.createdAt) }}</span>
                 <el-dropdown
                   trigger="click"
@@ -459,9 +448,6 @@ async function doLogout() {
                   <el-icon :size="13" class="side-session-more" @click.stop><MoreFilled /></el-icon>
                   <template #dropdown>
                     <el-dropdown-menu>
-                      <el-dropdown-item v-if="s.mode !== 'local'" command="pin">
-                        {{ s.pinned ? '取消置顶' : '置顶' }}
-                      </el-dropdown-item>
                       <el-dropdown-item command="rename">重命名</el-dropdown-item>
                       <el-dropdown-item v-if="s.ephemeral" disabled>临时会话不可归档/导出</el-dropdown-item>
                       <template v-else>

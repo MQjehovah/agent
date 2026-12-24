@@ -15,7 +15,7 @@ import {
   TrendCharts
 } from '@element-plus/icons-vue'
 import { request } from '../api/client'
-import { agentApi } from '../api/agent'
+import { marketAgentApi } from '../api/marketAgent'
 import type { WikiIndex } from '../api/types'
 import { useSessionsStore, type SessionListItem } from '../stores/sessions'
 
@@ -168,7 +168,7 @@ function mapMarketItem(value: unknown): { id: string; name: string; description?
   return { id, name, description }
 }
 
-// ---- 会话内容搜索(服务端全文检索, 输入防抖 300ms) ----
+// ---- 在线会话搜索(Market 零号员工会话标题过滤, 输入防抖 300ms) ----
 const contentItems = ref<PaletteItem[]>([])
 let searchTimer: number | undefined
 let searchSeq = 0
@@ -176,27 +176,32 @@ let searchSeq = 0
 async function runContentSearch(keyword: string): Promise<void> {
   const seq = ++searchSeq
   try {
-    const res = await agentApi.searchSessions(keyword, 20)
+    const list = await marketAgentApi.listConversations()
     if (seq !== searchSeq) return
-    contentItems.value = res.results.map((r) => {
-      const shortId = r.conversation_id.split(':').slice(2).join(':') || r.conversation_id
-      const title = (r.title ?? '').trim() || shortId
-      return {
-        key: `hit:${r.conversation_id}`,
-        title,
-        subtitle: r.snippet,
-        icon: Search,
-        search: `${title} ${r.snippet ?? ''}`,
-        run: () =>
-          emit('open-session', {
-            id: r.conversation_id,
-            mode: 'agent',
-            title,
-            createdAt: Date.now(),
-            updatedAt: Date.now()
-          } as SessionListItem)
-      }
-    })
+    const kw = keyword.toLowerCase()
+    contentItems.value = list
+      .filter((c) => (c.title ?? '').toLowerCase().includes(kw))
+      .slice(0, 20)
+      .map((c) => {
+        const title = (c.title ?? '').trim() || c.id
+        const createdAt = Date.parse(c.created_at ?? '')
+        const updatedAt = Date.parse(c.updated_at ?? '')
+        return {
+          key: `hit:${c.id}`,
+          title,
+          subtitle: c.channel === 'desktop' ? '桌面会话' : c.channel,
+          icon: Search,
+          search: title,
+          run: () =>
+            emit('open-session', {
+              id: c.id,
+              mode: 'agent',
+              title,
+              createdAt: Number.isNaN(createdAt) ? Date.now() : createdAt,
+              updatedAt: Number.isNaN(updatedAt) ? Date.now() : updatedAt
+            } as SessionListItem)
+        }
+      })
   } catch {
     if (seq === searchSeq) contentItems.value = []
   }

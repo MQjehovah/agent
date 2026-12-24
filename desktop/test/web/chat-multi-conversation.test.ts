@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { createPinia, setActivePinia } from 'pinia'
 import { useChatStore } from '../../src/stores/chat'
 import { useSettingsStore } from '../../src/stores/settings'
-import { agentApi } from '../../src/api/agent'
-import type { AgentUser, ChatStreamEvent } from '../../src/api/types'
+import { marketAgentApi } from '../../src/api/marketAgent'
+import type { ChatStreamEvent } from '../../src/api/types'
 
 /**
  * 多会话并跑: 一个会话运行中切到另一个会话, 原会话继续在后台更新气泡,
@@ -38,14 +38,19 @@ test('在线: 会话A运行中切到B, A 后台继续更新, 切回可见最新'
   const chat = useChatStore()
   stubDesktopBridge()
 
-  agentApi.me = async (): Promise<AgentUser> => ({ id: 42, name: 'tester', role: 'user' })
+  let created = 0
+  marketAgentApi.createConversation = async () => {
+    created += 1
+    return { id: `market-conv-${created}` }
+  }
   const streams = new Map<string, (event: ChatStreamEvent) => void>()
   const resolvers = new Map<string, (outcome: { aborted: boolean }) => void>()
-  agentApi.streamChat = (
-    params: { session_id?: string },
+  marketAgentApi.streamMessage = (
+    conversationId: string,
+    _message: string,
     onEvent: (event: ChatStreamEvent) => void
   ): Promise<{ aborted: boolean }> => {
-    const id = String(params.session_id)
+    const id = conversationId
     streams.set(id, onEvent)
     return new Promise((resolve) => resolvers.set(id, resolve))
   }
@@ -53,7 +58,7 @@ test('在线: 会话A运行中切到B, A 后台继续更新, 切回可见最新'
   const taskA = chat.send('问题A')
   await waitFor(() => streams.size > 0)
   const aId = [...streams.keys()][0]
-  assert.ok(aId.startsWith('web:42:'))
+  assert.ok(aId.startsWith('market-conv-'))
   assert.equal(chat.sessionId, aId)
   assert.equal(chat.streaming, true)
   assert.equal(chat.messages.at(-1)?.role, 'assistant')
@@ -91,14 +96,15 @@ test('在线: 用 loadHistory 覆盖后台在跑会话时不会清空其实时�
   const chat = useChatStore()
   stubDesktopBridge()
 
-  agentApi.me = async (): Promise<AgentUser> => ({ id: 7, name: 'tester', role: 'user' })
+  marketAgentApi.createConversation = async () => ({ id: 'market-conv-2' })
   const streams = new Map<string, (event: ChatStreamEvent) => void>()
   const resolvers = new Map<string, (outcome: { aborted: boolean }) => void>()
-  agentApi.streamChat = (
-    params: { session_id?: string },
+  marketAgentApi.streamMessage = (
+    conversationId: string,
+    _message: string,
     onEvent: (event: ChatStreamEvent) => void
   ): Promise<{ aborted: boolean }> => {
-    const id = String(params.session_id)
+    const id = conversationId
     streams.set(id, onEvent)
     return new Promise((resolve) => resolvers.set(id, resolve))
   }
@@ -199,15 +205,16 @@ test('dropConversation: 删除会话会中止其后台流并从当前视图清�
   const chat = useChatStore()
   stubDesktopBridge()
 
-  agentApi.me = async (): Promise<AgentUser> => ({ id: 9, name: 'tester', role: 'user' })
+  marketAgentApi.createConversation = async () => ({ id: 'market-conv-9' })
   const streams = new Map<string, (event: ChatStreamEvent) => void>()
   let aborted = false
-  agentApi.streamChat = (
-    params: { session_id?: string },
+  marketAgentApi.streamMessage = (
+    conversationId: string,
+    _message: string,
     onEvent: (event: ChatStreamEvent) => void,
     signal?: AbortSignal
   ): Promise<{ aborted: boolean }> => {
-    const id = String(params.session_id)
+    const id = conversationId
     streams.set(id, onEvent)
     return new Promise((resolve) => {
       signal?.addEventListener('abort', () => {

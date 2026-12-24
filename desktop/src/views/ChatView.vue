@@ -6,7 +6,7 @@ import { Avatar, ArrowDown, Camera, CaretRight, Check, Clock, Close, Cpu, Docume
 import ArtifactsPanel from '../components/ArtifactsPanel.vue'
 import { useChatStore, type ToolTrace, type UiMessage } from '../stores/chat'
 import { useSettingsStore } from '../stores/settings'
-import { useSessionsStore, channelLabel } from '../stores/sessions'
+import { useSessionsStore, channelLabel, isWritableChannel } from '../stores/sessions'
 import MarkdownBody from '../components/MarkdownBody.vue'
 import { canSendMessage, formatAttachmentNotice } from '../utils/attachments'
 import { copyToClipboard, markdownToPlainText } from '../utils/clipboard'
@@ -23,7 +23,6 @@ import {
   VOICE_UNCONFIGURED_HINT,
   type VoiceState
 } from '../utils/voice'
-import { agentApi } from '../api/agent'
 
 const chat = useChatStore()
 const settings = useSettingsStore()
@@ -54,7 +53,7 @@ const readOnlyChannel = computed(
     chat.sessionMode === 'agent' &&
     !!chat.sessionId &&
     !!chat.currentChannelKind &&
-    chat.currentChannelKind !== 'web'
+    !isWritableChannel(chat.currentChannelKind)
 )
 const readOnlyChannelLabel = computed(() => channelLabel(chat.currentChannelKind))
 
@@ -93,17 +92,16 @@ function removeAttachment(relPath: string) {
   pendingAttachments.value = pendingAttachments.value.filter((a) => a.relPath !== relPath)
 }
 
-/** 用令牌走导入(本地)/上传(在线), 并把结果并入待发 chip */
+/** 用令牌导入本地工作区(在线零号员工由 Market 托管, 暂不接收本地附件) */
 async function stageByToken(token: string) {
-  const res = isLocal.value
-    ? await window.desktop.invoke<{
-        imported: { relPath: string; name: string; thumb?: string }[]
-        skipped: { path: string; reason: string }[]
-      }>('localagent:attach:import', { sessionId: chat.sessionId, token })
-    : await window.desktop.invoke<{
-        imported: { relPath: string; name: string; thumb?: string }[]
-        skipped: { path: string; reason: string }[]
-      }>('agent:attach:upload', { token })
+  if (!isLocal.value) {
+    ElMessage.warning('零号员工模式暂不支持上传附件，请切换到本地模式使用')
+    return
+  }
+  const res = await window.desktop.invoke<{
+    imported: { relPath: string; name: string; thumb?: string }[]
+    skipped: { path: string; reason: string }[]
+  }>('localagent:attach:import', { sessionId: chat.sessionId, token })
   if (res.imported.length) pendingAttachments.value = [...pendingAttachments.value, ...res.imported]
   if (res.skipped.length) {
     const detail = res.skipped.map((s) => `${s.path}:${s.reason}`).join('；')
@@ -521,15 +519,10 @@ async function loadContextUsage(): Promise<void> {
   }
 }
 
-/** 在线会话只读模型徽标: agent /api/agent/status 的 model(无 usage 事件可用的降级展示) */
+/** 在线会话托管标识: 零号员工由 Market Agent Runtime 执行 */
 async function loadOnlineModel(): Promise<void> {
   if (isLocal.value || onlineModel.value) return
-  try {
-    const status = await agentApi.status()
-    onlineModel.value = String((status as { model?: unknown } | null)?.model ?? '').trim()
-  } catch {
-    // 拉不到模型名时不展示徽标
-  }
+  onlineModel.value = 'Market 托管'
 }
 
 watch(
@@ -1152,6 +1145,7 @@ const isLocal = computed(() => chat.sessionMode === 'local')
           <el-icon :size="15"><Clock /></el-icon>
         </button>
         <button
+          v-if="isLocal"
           class="head-icon-btn"
           :class="{ active: artifactsOpen }"
           title="产物"
@@ -1174,8 +1168,8 @@ const isLocal = computed(() => chat.sessionMode === 'local')
           </template>
           <template v-else>
             <h1>有什么可以帮你?</h1>
-            <p>我是公司数字员工,可以回答问题、查知识、写文档、跑任务。</p>
-            <p v-if="!settings.hasUser" class="empty-hint">提示:若 agent 开启了认证,请先到「设置」登录。</p>
+            <p>我是公司零号员工（Market 托管），可以查工作台日程、云盘、会议，回答问题、跑任务。</p>
+            <p v-if="!settings.hasUser" class="empty-hint">请先完成企业 SSO 登录。</p>
           </template>
 
           <div class="suggestions">
@@ -1473,8 +1467,8 @@ const isLocal = computed(() => chat.sessionMode === 'local')
                 <p class="model-foot">仅影响当前本地会话; 新会话使用设置页的默认模型</p>
               </div>
             </el-popover>
-            <!-- 在线会话: 只读模型徽标(agent 侧模型; 流结束事件暂无 usage 的降级展示) -->
-            <span v-if="!isLocal && onlineModel" class="model-badge" title="云端 Agent 模型（只读）">
+            <!-- 在线会话: Market 托管标识 -->
+            <span v-if="!isLocal && onlineModel" class="model-badge" title="零号员工由 Market Agent Runtime 托管运行">
               {{ onlineModel }}
             </span>
             <!-- 语音输入(E): 录音/转写中显示计时与取消; 未配置 ASR 时禁用 -->
@@ -1573,7 +1567,7 @@ const isLocal = computed(() => chat.sessionMode === 'local')
             </div>
           </el-popover>
 
-          <el-dropdown trigger="click" :disabled="chat.streaming" @command="onPermissionModeChange">
+          <el-dropdown v-if="isLocal" trigger="click" :disabled="chat.streaming" @command="onPermissionModeChange">
             <button class="foot-chip" :disabled="chat.streaming" :title="PERM_MODES[permMode].hint">
               权限 · {{ permLabel }}
               <span class="foot-caret">▾</span>
@@ -1588,18 +1582,18 @@ const isLocal = computed(() => chat.sessionMode === 'local')
             </template>
           </el-dropdown>
         </div>
-        <span class="foot-hint">{{ isLocal ? '本地执行,不经云端' : '由零号员工云端执行' }}</span>
+        <span class="foot-hint">{{ isLocal ? '本地执行,不经云端' : '由 Market 零号员工执行' }}</span>
       </div>
     </footer>
     </div>
 
-    <!-- 右侧产物侧边栏(不遮挡对话) -->
-    <ArtifactsPanel v-if="artifactsOpen" @close="artifactsOpen = false" />
+    <!-- 右侧产物侧边栏(仅本地模式, 不遮挡对话) -->
+    <ArtifactsPanel v-if="isLocal && artifactsOpen" @close="artifactsOpen = false" />
 
     <!-- 本地工具权限确认:流结束/停止时由 store 自动收起 -->
     <el-dialog
       :model-value="!!chat.pendingPermission"
-      title="权限确认"
+      title="操作确认"
       width="520px"
       align-center
       :close-on-click-modal="false"
@@ -1610,7 +1604,11 @@ const isLocal = computed(() => chat.sessionMode === 'local')
         <p v-if="chat.pendingPermission.tool" class="perm-tool">工具:<b>{{ chat.pendingPermission.tool }}</b></p>
         <pre class="perm-summary">{{ chat.pendingPermission.summary || '(无参数摘要)' }}</pre>
         <p class="perm-hint">
-          {{ chat.pendingPermission.mode === 'online' ? '请选择如何处理该请求，或在下方输入你自己的答复。' : '该工具会改动你的工作区,请确认是否允许执行。' }}
+          {{ chat.pendingPermission.mode === 'online'
+            ? '请选择如何处理该请求，或在下方输入你自己的答复。'
+            : chat.pendingPermission.mode === 'market'
+              ? '该工具调用需要人工审批，请选择允许或拒绝。'
+              : '该工具会改动你的工作区,请确认是否允许执行。' }}
         </p>
         <div
           v-if="chat.pendingPermission.mode === 'online'"
@@ -1647,6 +1645,10 @@ const isLocal = computed(() => chat.sessionMode === 'local')
               提交
             </el-button>
           </div>
+        </template>
+        <template v-else-if="chat.pendingPermission?.mode === 'market'">
+          <el-button type="danger" plain @click="respond('拒绝')">拒绝</el-button>
+          <el-button type="primary" @click="respond('允许')">允许</el-button>
         </template>
         <template v-else>
           <el-button type="danger" plain @click="respond('deny')">拒绝</el-button>

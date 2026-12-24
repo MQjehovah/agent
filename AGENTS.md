@@ -55,6 +55,7 @@ CI runs: `ruff check src/ tests/` → `pytest tests/ -v --cov=src` → Docker bu
 ## Architecture
 
 - **Entry point**: `src/main.py` — `asyncio.run(main())`, sets up Agent, PluginManager, SchedulerManager, then enters interactive REPL loop
+- **双模式边界(2026-12-24)**: 桌面端(`desktop/`)在线零号员工模式是 Market Agent Runtime 的薄客户端(会话/SSE/审批直连 Market `/api/runtime/*`)，本地助手模式使用桌面 TS 内核 `desktop/electron/main/kernel/loop.ts` 作为唯一本地 ReAct 内核；本仓库 Python `src/agent/loop.py` 与 Web `/api/chat/stream` 仅保留给旧 CLI/在线宿主，不再被桌面零号员工调用
 - **Agent core**: `src/agent.py` — `Agent` class, tool-call loop with `max_iterations=100`
 - **LLM client**: `src/llm.py` — `LLMClient` wrapping `AsyncOpenAI`, handles retry/streaming/usage tracking
 - **Prompt builder**: `src/prompt.py` — `PromptBuilder` assembles system prompt in static + dynamic sections (static section is cacheable)
