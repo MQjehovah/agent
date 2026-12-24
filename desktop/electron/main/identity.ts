@@ -52,6 +52,10 @@ export interface Identity {
   agentToken?: string
   /** agentToken 过期时间(ms) */
   agentTokenExpiresAt?: number
+  /** market 受众平台 token(id_token 换取):桌面直连 Market Agent Runtime/OBO */
+  marketToken?: string
+  /** marketToken 过期时间(ms) */
+  marketTokenExpiresAt?: number
   agentJwt: string
 }
 
@@ -259,6 +263,16 @@ export function freshAgentToken(): Promise<string> {
 /** agent 受众 token 401 自愈:清零过期时间后强制重换 */
 export function renewAgentToken(): Promise<string> {
   return gatewayCredentials.renewAgentToken()
+}
+
+/** market 受众平台 token(桌面直连 Market Agent Runtime 首选; OBO 链要求 aud=market) */
+export function freshMarketToken(): Promise<string> {
+  return gatewayCredentials.freshMarketToken()
+}
+
+/** market 受众 token 401 自愈:清零过期时间后强制重换 */
+export function renewMarketToken(): Promise<string> {
+  return gatewayCredentials.renewMarketToken()
 }
 
 /** 取 gateway apikey:已有则直接返回;否则调 gateway admin /api/me/key(401 时重换 token 重试一次) */

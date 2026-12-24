@@ -5,6 +5,7 @@ import {
   freshAgentJwt,
   freshAgentToken,
   freshGatewayToken,
+  freshMarketToken,
   getIdentity,
   ensureGatewayKey
 } from './identity'
@@ -46,12 +47,21 @@ async function authFor(service: ServiceName): Promise<string | null> {
       return null
     }
   }
-  // rag/market 走 gateway 受众平台 token:由 id_token 经 RFC 8693 换取(带缓存/过期前刷新);
+  if (service === 'market') {
+    // Market Agent Runtime 使用 aud=market 平台 token:Market 侧 IM OBO 交换要求 subject_token.aud=market
+    try {
+      return await freshMarketToken()
+    } catch (err) {
+      console.warn('[upstream] market 凭据获取失败:', (err as Error).message)
+      return null
+    }
+  }
+  // rag 走 gateway 受众平台 token:由 id_token 经 RFC 8693 换取(带缓存/过期前刷新);
   // 交换失败仍回退无鉴权(由上游 401 提示重新登录)
   try {
     return await freshGatewayToken()
   } catch (err) {
-    console.warn('[upstream] rag/market 凭据获取失败:', (err as Error).message)
+    console.warn('[upstream] rag 凭据获取失败:', (err as Error).message)
     return null
   }
 }

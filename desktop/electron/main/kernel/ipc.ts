@@ -4,7 +4,7 @@ import { basename, extname, isAbsolute, join as pjoin2 } from 'node:path'
 import { join } from 'node:path'
 import { app, BrowserWindow, dialog, ipcMain, nativeImage, shell, type IpcMainInvokeEvent, type WebContents } from 'electron'
 import { getConfig } from '../store'
-import { getIdentity, ensureGatewayKey, freshAgentJwt, freshGatewayToken, freshOidcAccessToken, renewGatewayToken } from '../identity'
+import { getIdentity, ensureGatewayKey, freshAgentJwt, freshGatewayToken, freshMarketToken, freshOidcAccessToken, renewGatewayToken } from '../identity'
 import {
   createSessionStore,
   parseModelIds,
@@ -1536,7 +1536,7 @@ async function handleEditAndResend(
 
 /** Market 会话接口 GET(带用户平台 token), 错误解析出可读原因 */
 async function marketApiGet<T>(path: string): Promise<T> {
-  const token = await freshGatewayToken()
+  const token = await freshMarketToken()
   if (!token) throw new Error('请先完成企业 SSO 登录')
   const base = getConfig().marketUrl.replace(/\/+$/, '')
   const res = await fetch(`${base}${path}`, { headers: { authorization: `Bearer ${token}` } })

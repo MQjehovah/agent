@@ -21,6 +21,10 @@ export interface GatewayCredentialIdentity {
   agentToken?: string
   /** agentToken 过期时间(ms) */
   agentTokenExpiresAt?: number
+  /** market 受众平台 token(id_token 换取):用于 Market Agent Runtime 与 IM OBO 链 */
+  marketToken?: string
+  /** marketToken 过期时间(ms) */
+  marketTokenExpiresAt?: number
 }
 
 export interface GatewayCredentialDeps<T extends GatewayCredentialIdentity> {
@@ -46,13 +50,17 @@ export interface GatewayCredentials {
   freshAgentToken: () => Promise<string>
   /** 401 自愈:清零 agentToken 过期时间后强制重换 */
   renewAgentToken: () => Promise<string>
+  /** 取新鲜 market 受众 token(桌面直连 Market Agent Runtime; OBO 交换要求 aud=market) */
+  freshMarketToken: () => Promise<string>
+  /** 401 自愈:清零 marketToken 过期时间后强制重换 */
+  renewMarketToken: () => Promise<string>
 }
 
 const TOKEN_EXCHANGE_GRANT = 'urn:ietf:params:oauth:grant-type:token-exchange'
 const ID_TOKEN_TYPE = 'urn:ietf:params:oauth:token-type:id_token'
 
-type TokenField = 'gatewayToken' | 'agentToken'
-type ExpField = 'gatewayTokenExpiresAt' | 'agentTokenExpiresAt'
+type TokenField = 'gatewayToken' | 'agentToken' | 'marketToken'
+type ExpField = 'gatewayTokenExpiresAt' | 'agentTokenExpiresAt' | 'marketTokenExpiresAt'
 
 export function createGatewayCredentials<T extends GatewayCredentialIdentity>(
   deps: GatewayCredentialDeps<T>
@@ -161,6 +169,7 @@ export function createGatewayCredentials<T extends GatewayCredentialIdentity>(
 
   const gatewayTok = makeAudienceToken('gateway', 'gatewayToken', 'gatewayTokenExpiresAt')
   const agentTok = makeAudienceToken('agent', 'agentToken', 'agentTokenExpiresAt')
+  const marketTok = makeAudienceToken('market', 'marketToken', 'marketTokenExpiresAt')
 
   async function requestKey(base: string): Promise<Response> {
     const token = await gatewayTok.fresh()
@@ -216,6 +225,8 @@ export function createGatewayCredentials<T extends GatewayCredentialIdentity>(
     renewGatewayToken: gatewayTok.renew,
     fetchGatewayKey,
     freshAgentToken: agentTok.fresh,
-    renewAgentToken: agentTok.renew
+    renewAgentToken: agentTok.renew,
+    freshMarketToken: marketTok.fresh,
+    renewMarketToken: marketTok.renew
   }
 }
