@@ -838,8 +838,16 @@ onBeforeUnmount(() => {
 .sess-run { color: var(--warn); }
 .ask-q { display: flex; align-items: center; gap: 8px; color: #7a5c00; }
 /* 时间线流 */
-.flow-block { margin: 2px 0; }
-.md-plain { white-space: pre-wrap; word-break: break-word; }
+.flow-block { margin: 2px 0; min-width: 0; max-width: 100%; }
+.md-plain { white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere; }
+.md, .agent-stream { min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word; }
+.md p, .md li, .md blockquote, .md h1, .md h2, .md h3, .md h4, .md h5, .md h6,
+.agent-stream p, .agent-stream li { overflow-wrap: anywhere; word-break: break-word; }
+.md pre { max-width: 100%; overflow-x: auto; }
+.md pre code { white-space: pre; overflow-wrap: normal; word-break: normal; }
+.md table { display: block; max-width: 100%; overflow-x: auto; }
+.md img { max-width: 100%; height: auto; }
+.md a { word-break: break-all; }
 /* 多次输出的正文之间要换行(工具插入被移除后相邻 text 块也保持段落间距) */
 .flow-block .md + .flow-block .md { margin-top: 10px; }
 .caret-line { color: var(--text-2); margin-top: 2px; }
@@ -851,6 +859,7 @@ onBeforeUnmount(() => {
 /* 工具调用卡片(对齐桌面端 .tool-card) */
 .tool-chip {
   display: flex; align-items: center; gap: 10px;
+  min-width: 0; max-width: 100%; flex-wrap: wrap;
   background: var(--el-fill-color-light);
   border: none;
   border-radius: 12px;
@@ -858,8 +867,9 @@ onBeforeUnmount(() => {
   margin: 6px 0;
   font-size: 13px;
   color: var(--text);
+  overflow-wrap: anywhere;
 }
-.tool-chip .tool-name { font-family: Consolas, 'Courier New', monospace; font-weight: 600; font-size: 13px; }
+.tool-chip .tool-name { min-width: 0; font-family: Consolas, 'Courier New', monospace; font-weight: 600; font-size: 13px; overflow-wrap: anywhere; word-break: break-word; }
 .chip-running { color: var(--el-color-primary); font-size: 11px; animation: blink 1s infinite; }
 @keyframes blink { 50% { opacity: 0.2; } }
 .tools-sum {
@@ -877,6 +887,7 @@ onBeforeUnmount(() => {
 .reasoning-text {
   font-size: 12.5px; color: var(--text-2); white-space: pre-wrap;
   margin-top: 4px; padding-left: 4px;
+  min-width: 0; max-width: 100%; overflow-wrap: anywhere; word-break: break-word;
 }
 .agent-card {
   border: 1px solid var(--border, #e5e7eb);
@@ -890,7 +901,9 @@ onBeforeUnmount(() => {
 .agent-head {
   display: flex; align-items: center; gap: 6px;
   cursor: pointer; user-select: none; padding: 2px 0;
+  min-width: 0; max-width: 100%; flex-wrap: wrap;
 }
+.agent-name { min-width: 0; overflow-wrap: anywhere; }
 .chev { transition: transform 0.15s; color: var(--text-3); }
 .chev.open { transform: rotate(90deg); }
 .agent-name { font-size: 12.5px; font-weight: 600; }
@@ -902,6 +915,9 @@ onBeforeUnmount(() => {
   color: var(--text-1);
   line-height: 1.65;
   word-break: break-word;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  max-width: 100%;
   border-left: 2px solid #d0d7de;
   padding-left: 8px;
   margin-top: 2px;
