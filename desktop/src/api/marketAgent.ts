@@ -82,8 +82,8 @@ function mapMarketEvent(frame: unknown): ChatStreamEvent | null {
   }
 }
 
-function toHistoryMessage(m: MarketConversationMessage): { role: string; content: string } {
-  return { role: m.role, content: m.content ?? '' }
+function toHistoryMessage(m: MarketConversationMessage) {
+  return { role: m.role, content: m.content ?? '', run_id: m.run_id }
 }
 
 export const marketAgentApi = {
@@ -161,6 +161,10 @@ export const marketAgentApi = {
     )
   },
 
+  runDetail(runId: string): Promise<MarketChatResult> {
+    return request<MarketChatResult>('market', `/api/runtime/runs/${encodeURIComponent(runId)}`)
+  },
+
   /** 待处理工具审批列表 */
   listApprovals(): Promise<MarketToolApproval[]> {
     return request<MarketToolApproval[]>('market', '/api/runtime/approvals')
@@ -196,6 +200,6 @@ export function conversationsToSessions(list: MarketConversation[]): SessionInfo
 /** Market 消息 → 桌面在线历史消息（仅 user/assistant 可见） */
 export function marketMessagesToHistory(
   messages: MarketConversationMessage[]
-): Array<{ role: string; content: string }> {
+) {
   return messages.filter((m) => m.role === 'user' || m.role === 'assistant').map(toHistoryMessage)
 }

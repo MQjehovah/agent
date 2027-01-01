@@ -6,6 +6,7 @@ import {
   CaretRight,
   ChatDotRound,
   Clock,
+  List,
   Coin,
   Collection,
   Delete,
@@ -304,6 +305,7 @@ function formatTime(t: string | number): string {
 
 const navMain = [
   { path: '/chat', title: '对话', icon: ChatDotRound },
+  { path: '/tasks', title: '任务中心', icon: List },
   { path: '/sessions', title: '会话历史', icon: Clock },
   { path: '/knowledge', title: '知识库', icon: Collection },
   { path: '/market', title: '能力市场', icon: MagicStick },

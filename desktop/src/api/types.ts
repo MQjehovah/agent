@@ -193,6 +193,8 @@ export interface LocalStoredMessage {
 export interface HistoryMessage {
   role: string
   content: string
+  /** Market 任务在其他端发起时，用于恢复尚未回填的最后一轮。 */
+  run_id?: string
   /** agent 历史: 工具调用(assistant 消息) */
   tool_calls?: Array<{
     id?: string

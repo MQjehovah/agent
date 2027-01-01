@@ -58,7 +58,8 @@ const readOnlyChannel = computed(
 const readOnlyChannelLabel = computed(() => channelLabel(chat.currentChannelKind))
 
 const canSend = computed(
-  () => !readOnlyChannel.value && canSendMessage(input.value, pendingAttachments.value.length, chat.streaming)
+  () => !readOnlyChannel.value && !chat.marketBusy &&
+    canSendMessage(input.value, pendingAttachments.value.length, chat.streaming)
 )
 
 async function send() {

@@ -10,6 +10,7 @@ const routes: Array<RouteRecordRaw> = [
     redirect: '/chat',
     children: [
       { path: 'chat', name: 'chat', component: () => import('../views/ChatView.vue'), meta: { title: '对话' } },
+      { path: 'tasks', name: 'tasks', component: () => import('../views/TaskCenterView.vue'), meta: { title: '任务中心' } },
       { path: 'sessions', name: 'sessions', component: () => import('../views/SessionsView.vue'), meta: { title: '会话历史' } },
       { path: 'knowledge', name: 'knowledge', component: () => import('../views/KnowledgeView.vue'), meta: { title: '知识库' } },
       { path: 'market', name: 'market', component: () => import('../views/MarketView.vue'), meta: { title: '能力市场' } },
