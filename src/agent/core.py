@@ -548,15 +548,15 @@ class Agent:
             + (f" [沙箱: {type(self.sandbox).__name__}]" if self.sandbox else " [沙箱: 未启用]"))
 
     def _init_retrieval(self):
-        from settings import get_settings
-        settings = get_settings()
-        rag_url = settings.env_str("rag.base_url", "RAG_BASE_URL", "")
+        from tools.market_common import knowledge_endpoint
+
+        rag_url, via_market = knowledge_endpoint()
         if not rag_url:
             return
 
         from retrieval import RetrievalTool
         tool = RetrievalTool()
-        tool.configure(base_url=rag_url)  # 用户 token 轨: 不再配置服务账号(RAG_USERNAME/RAG_PASSWORD)
+        tool.configure(base_url=rag_url, via_market=via_market)
         self.tool_registry.register_tool(tool)
         logger.info(f"Agent [{self.name}] RAG 知识库已接入(用户 token): {rag_url}")
 

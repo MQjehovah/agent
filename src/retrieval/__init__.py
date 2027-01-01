@@ -1,7 +1,7 @@
-"""知识库检索工具(用户身份): knowledge_search — 按当前提问者的用户 token 调 RAG /api/search。
+"""知识库检索工具，优先以用户身份通过 Market 访问知识库。
 
 所有渠道的知识检索都逐请求解析当前 run 提问者(RunContext.user_id tag)的数字 uid, 经
-``require_user_token(uid, "gateway")`` 取下游 token(Bearer); RAG 按用户视角过滤可见性。
+用户受众为 market，独立直连 RAG 时用 gateway。RAG 按用户视角过滤可见性。
 无托管 token / uid 不可解析一律 fail-closed 返回统一引导文案(USER_TOKEN_HINT), 不再使用
 服务账号(RAG_USERNAME/RAG_PASSWORD)登录。下游 401 时经 force 通道强换一次重试, 仍 401 才
 引导重新登录(与 web 知识代理一致)。
@@ -24,11 +24,12 @@ from tools.user_token import resolve_user_token_or_hint
 logger = logging.getLogger("agent.tools.retrieval")
 
 
-def _audit(**kwargs) -> None:
+def _record(*, via_market: bool, **kwargs) -> None:
     try:
         from web.obo_audit import record_obo_call
 
-        record_obo_call(target="rag:/api/search", audience="gateway", **kwargs)
+        target = "market:/api/runtime/knowledge/search" if via_market else "rag:/api/search"
+        record_obo_call(target=target, audience="market" if via_market else "gateway", **kwargs)
     except Exception as exc:  # noqa: BLE001
         logger.debug("OBO 审计跳过: %s", exc)
 
@@ -36,9 +37,11 @@ def _audit(**kwargs) -> None:
 class RetrievalTool(BuiltinTool):
     def __init__(self):
         self._base_url = ""
+        self._via_market = False
 
-    def configure(self, base_url: str):
+    def configure(self, base_url: str, *, via_market: bool = False):
         self._base_url = (base_url or "").rstrip("/")
+        self._via_market = via_market
 
     @property
     def name(self) -> str:
@@ -76,6 +79,11 @@ class RetrievalTool(BuiltinTool):
         query = kwargs.get("query", "")
         top_k = kwargs.get("top_k", 5)
         started = time.monotonic()
+        audience = "market" if self._via_market else "gateway"
+        path = "/search" if self._via_market else "/api/search"
+
+        def _audit(**fields):
+            _record(via_market=self._via_market, **fields)
 
         if not query:
             return json.dumps({"success": False, "error": "缺少 query 参数"}, ensure_ascii=False)
@@ -84,13 +92,13 @@ class RetrievalTool(BuiltinTool):
             _audit(
                 query=query, ok=False, status_code=0,
                 duration_ms=int((time.monotonic() - started) * 1000),
-                token_source="none", error="RAG 知识库未配置 (RAG_BASE_URL)",
+                token_source="none", error="知识库未配置",
             )
-            return json.dumps({"success": False, "error": "RAG 知识库未配置 (RAG_BASE_URL)"}, ensure_ascii=False)
+            return json.dumps({"success": False, "error": "知识库未配置 (MARKET_BASE_URL 或 RAG_BASE_URL)"}, ensure_ascii=False)
 
         # 用户身份调用: 无托管 token 一律 fail-closed(不得回退服务账号), 并引导登录;
         # token 解析含同步阻塞(SSO 刷新/交换 + SQLite), 经线程池执行避免卡事件循环
-        user_token, hint = await asyncio.to_thread(resolve_user_token_or_hint)
+        user_token, hint = await asyncio.to_thread(resolve_user_token_or_hint, audience=audience)
         if hint:
             _audit(
                 query=query, ok=False, status_code=0,
@@ -109,7 +117,7 @@ class RetrievalTool(BuiltinTool):
         async def _post(token: str):
             async with httpx.AsyncClient(timeout=30) as client:
                 return await client.post(
-                    f"{self._base_url}/api/search", json=payload,
+                    f"{self._base_url}{path}", json=payload,
                     headers={"Content-Type": "application/json",
                              "Authorization": f"Bearer {token}"},
                 )
@@ -120,7 +128,7 @@ class RetrievalTool(BuiltinTool):
                 # 与 web 代理一致: 下游 401 → 强换一次(force)后重试; 仍失败才引导登录
                 force_retry = True
                 logger.info("[知识库检索] 用户 token 被 RAG 拒绝(401), 强换重试一次")
-                fresh, hint = await asyncio.to_thread(resolve_user_token_or_hint, force=True)
+                fresh, hint = await asyncio.to_thread(resolve_user_token_or_hint, force=True, audience=audience)
                 if hint:
                     _audit(
                         query=query, ok=False, status_code=401,

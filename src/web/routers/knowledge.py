@@ -1,7 +1,7 @@
 """知识库(RAG)代理 Router。
 
-Web 端(员工端)只持有 agent 凭据、无权直连 RAG; 本路由逐请求按当前用户做 SSO token
-交换(RFC 8693, 受众默认 gateway, 以用户身份访问, 权限/可见性随用户), 无 SSO 会话
+优先经 Market 访问，未配置 Market 的独立部署可直连 RAG。逐请求按当前用户做 SSO token
+交换(RFC 8693, Market 受众为 market, 直连时使用默认受众), 无 SSO 会话
 (本地密码登录/服务身份)一律 fail-closed 503 + 统一引导登录文案, 不再回退服务账号。
 
 - GET /api/knowledge/status          —— RAG 是否已配置
@@ -27,7 +27,7 @@ logger = logging.getLogger("agent.web.knowledge")
 
 
 def _direct_request(method: str, url: str, token: str, *, params=None, json_body=None):
-    """以用户 OBO Bearer token 直连 RAG; 网络异常返回 None(由调用方报错)。"""
+    """Call the configured knowledge provider as the current user."""
     try:
         return requests.request(
             method, url,
@@ -44,13 +44,13 @@ class _RagConfig:
 
     def __init__(self) -> None:
         self._base = ""
+        self.via_market = False
         self._loaded = False
 
     def configure(self) -> str:
-        from settings import get_settings
+        from tools.market_common import knowledge_endpoint
 
-        s = get_settings()
-        self._base = (s.env_str("rag.base_url", "RAG_BASE_URL", "") or "").rstrip("/")
+        self._base, self.via_market = knowledge_endpoint()
         self._loaded = True
         return self._base
 
@@ -90,7 +90,7 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
             record_obo_call(
                 target=target,
                 method=method,
-                audience="gateway",
+                audience="market" if target.startswith("market:") else "gateway",
                 auth_kind="sso",
                 token_source=token_source,
                 ok=ok,
@@ -107,14 +107,16 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
             logger.debug("OBO 审计跳过: %s", exc)
 
     def _rag_call(request: Request, method: str, path: str, *, params=None, json_body=None):
-        """以当前用户的 SSO 交换 token 直连 RAG; 401 强制重换重试一次。
+        """以当前用户的 SSO 交换 token 调用知识服务，401 强制重换重试一次。
 
         无用户 token(无 SSO 会话/交换失败)一律 fail-closed: 返回 (None, 引导文案, 503),
         不回退服务账号。返回 (response, error, status_code)。
         """
         started = time.monotonic()
         base = client.configure()
-        target = f"rag:{path}"
+        via_market = client.via_market
+        suffix = path.removeprefix("/api") if via_market else path
+        target = f"market:/api/runtime/knowledge{suffix}" if via_market else f"rag:{path}"
         query_preview = ""
         if isinstance(json_body, dict):
             query_preview = str(json_body.get("query") or "")
@@ -137,7 +139,7 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
         force_retry = False
         token_source = "user_exchange"
         for attempt in (0, 1):
-            token = get_downstream_token(uid, force=bool(attempt))
+            token = get_downstream_token(uid, "market" if via_market else "", force=bool(attempt))
             if not token:
                 _audit(
                     request, target=target, method=method, query=query_preview,
@@ -150,7 +152,7 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
                 force_retry = True
                 token_source = "user_exchange_force"
             resp = _direct_request(
-                method, f"{base}{path}", token, params=params, json_body=json_body
+                method, f"{base}{suffix}", token, params=params, json_body=json_body
             )
             if resp is not None and resp.status_code != 401:
                 hit_count = 0
@@ -190,7 +192,7 @@ def build_knowledge_router(server) -> APIRouter:  # noqa: ARG001 (与其它 rout
         return None, USER_TOKEN_HINT, 503
 
     def _unavailable():
-        return JSONResponse({"error": "RAG 知识库未配置 (RAG_BASE_URL)"}, status_code=503)
+        return JSONResponse({"error": "知识库未配置 (MARKET_BASE_URL 或 RAG_BASE_URL)"}, status_code=503)
 
     @router.get("/api/knowledge/status")
     async def knowledge_status(request: Request):

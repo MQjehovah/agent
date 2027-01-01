@@ -98,6 +98,24 @@ async def test_knowledge_search_sends_user_token(monkeypatch):
     assert cap["json"] == {"query": "报销", "top_k": 3, "mode": "fast"}
 
 
+async def test_market_search_never_falls_back_to_rag(monkeypatch):
+    from tools.market_common import knowledge_endpoint
+
+    monkeypatch.setenv("MARKET_BASE_URL", "https://example.test/market/")
+    monkeypatch.setenv("RAG_BASE_URL", "https://direct.test")
+    monkeypatch.setattr(sso_tokens, "require_user_token", lambda uid, audience: audience)
+    monkeypatch.setattr("httpx.AsyncClient", _FakeClient)
+    base, via_market = knowledge_endpoint()
+    tool = RetrievalTool()
+    tool.configure(base, via_market=via_market)
+    _FakeClient.response = (503, {})
+    out = await _run_with("web:7", lambda: tool.execute(query="验收条件"))
+    assert not json.loads(out)["success"]
+    assert len(_FakeClient.calls) == 1
+    assert _FakeClient.captured["url"] == "https://example.test/market/api/runtime/knowledge/search"
+    assert _FakeClient.captured["headers"]["Authorization"] == "Bearer market"
+
+
 async def test_knowledge_search_no_token_returns_hint_without_request(monkeypatch):
     """uid 不可解析 / require 返回空 → fail-closed 统一引导登录, 不发起 RAG 请求。"""
     monkeypatch.setattr("retrieval.httpx.AsyncClient", _FakeClient)

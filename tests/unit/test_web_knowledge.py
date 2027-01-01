@@ -44,6 +44,22 @@ def env(monkeypatch):
     return TestClient(app), calls
 
 
+def test_market_wiki_uses_market_user_token(monkeypatch):
+    monkeypatch.setenv("MARKET_BASE_URL", "https://market.test")
+    monkeypatch.setattr(knowledge_mod, "get_authz", lambda request: {"uid": 7})
+    monkeypatch.setattr(sso_tokens, "get_downstream_token", lambda uid, audience, force=False: audience)
+
+    def direct(method, url, token, **kwargs):
+        assert token == "market"
+        assert url == "https://market.test/api/runtime/knowledge/wiki/spaces"
+        return _Resp(200, {"spaces": []})
+
+    monkeypatch.setattr(knowledge_mod, "_direct_request", direct)
+    app = FastAPI()
+    app.include_router(knowledge_mod.build_knowledge_router(None))
+    assert TestClient(app).get("/api/knowledge/spaces").json() == {"spaces": []}
+
+
 def test_user_track_preferred(env, monkeypatch):
     client, calls = env
     monkeypatch.setattr(sso_tokens, "get_downstream_token",

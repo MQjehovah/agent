@@ -26,3 +26,13 @@ def market_config() -> tuple[str, str, float]:
     if timeout <= 0:
         timeout = 60.0
     return base, token, timeout
+
+
+def knowledge_endpoint() -> tuple[str, bool]:
+    """Resolve the deployment endpoint once, without runtime failover."""
+    base = market_config()[0]
+    if base:
+        return base + "/api/runtime/knowledge", True
+    from settings import get_settings
+
+    return (get_settings().env_str("rag.base_url", "RAG_BASE_URL", "") or "").rstrip("/"), False
